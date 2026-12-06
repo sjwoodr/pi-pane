@@ -6,17 +6,27 @@
   pp ls | -l         list them and exit
   pp <name|N>        attach straight to one: its pi name, its tmux session
                      (pi-<name>), or its number from `pp ls`
+  pp kill <name|N> [-f]
+                     stop one, after asking; -f skips the question and stops
+                     one that is mid-turn too. In the menu: ctrl-x (fzf) or
+                     "k N" (numbered list)
   pp -h | --help     this text
 
 A pi running outside tmux is listed with its terminal, but can't be attached
 to from here. Sessions started with the pi-pane skill are tmux sessions
 named pi-<name>.
 
+Stopping a pi sends it SIGTERM (SIGKILL if it hasn't exited after 5 s). A
+pi-pane session's tmux session ends with it; a pi in a pane of some other
+tmux session, or outside tmux, leaves its shell behind. pi saves the
+conversation as it goes, so pp prints how to resume it.
+
 pp is part of the pi-pane skill. Author: Steve Woodruff (@sjwoodr). MIT License.
 """
 import calendar
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -240,29 +250,90 @@ def attach(p):
                        ";", "select-pane", "-t", target])
 
 
+def alive(pid):
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip() == "pi"
+    except OSError:
+        return False
+
+
+def kill(p, force=False):
+    """Stop one pi: ask first (unless force), never mid-turn (unless force)."""
+    label = p["name"] or f"pid {p['pid']}"
+    where = f"tmux {p['target']}" if p["target"] else f"{p['tty']}, outside tmux"
+    if p["state"] == "working" and not force:
+        print(f"pp: {label} is mid-turn; wait for it, or pp kill {label} -f", file=sys.stderr)
+        return 1
+    if not force:
+        if not sys.stdin.isatty():
+            print(f"pp: not asking without a terminal; pp kill {label} -f", file=sys.stderr)
+            return 1
+        print(f"{label}: {where}, {p['state']}, active {ago(p['active'])} ago, in {short(p['cwd'])}")
+        try:
+            if input(f"stop {label}? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("left running")
+                return 1
+        except EOFError:
+            return 1
+    if not alive(p["pid"]):
+        print(f"pp: {label} has already exited")
+        return 0
+    os.kill(p["pid"], signal.SIGTERM)
+    for _ in range(50):
+        if not alive(p["pid"]):
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(p["pid"], signal.SIGKILL)
+        time.sleep(0.3)
+    # A pi-pane session is pi alone: it ends when pi does, unless tmux keeps
+    # dead panes around (remain-on-exit).
+    sess = p["session"]
+    if sess.startswith("pi-"):
+        if subprocess.run(["tmux", "has-session", "-t", sess], capture_output=True).returncode == 0:
+            panes = sh("tmux", "list-panes", "-t", sess, "-F", "#{pane_dead}").split()
+            if panes and all(x == "1" for x in panes):
+                sh("tmux", "kill-session", "-t", sess)
+        state = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "pi-pane"
+        for f in state.glob(sess[3:] + ".*"):
+            f.unlink(missing_ok=True)
+    print(f"stopped {label}" + ("" if alive(p["pid"]) is False else " (still running?)"))
+    if p.get("file"):
+        sid = p["file"].stem.split("_", 1)[-1]
+        print(f"resume it with: cd {short(p['cwd'])} && pi --session {sid}")
+    return 0
+
+
 def pick(procs, rs):
+    """Returns (action, proc): action is "attach" or "kill"; (None, None) to quit."""
     lines = table(rs)
     if sys.stdin.isatty() and sys.stdout.isatty() and sh("sh", "-c", "command -v fzf").strip():
         preview = ("t=$(echo {} | awk '{print $3}'); "
                    "case \"$t\" in tmux) tmux capture-pane -p -e -t \"$(echo {} | awk '{print $4}')\";; "
                    "*) echo 'not in tmux: nothing to preview';; esac")
         r = subprocess.run(["fzf", "--header-lines=1", "--ansi", "--no-sort", "--reverse",
-                            "--prompt=pi> ", "--preview", preview, "--preview-window=down,60%"],
-                           input="\n".join(lines), capture_output=False, stdout=subprocess.PIPE, text=True)
-        choice = r.stdout.strip()
-        if not choice:
-            return None
-        return procs[int(choice.split()[0]) - 1]
+                            "--prompt=pi> ", "--header=enter: attach  ctrl-x: stop  esc: quit",
+                            "--expect=ctrl-x", "--preview", preview, "--preview-window=down,60%"],
+                           input="\n".join(lines), stdout=subprocess.PIPE, text=True)
+        out = r.stdout.split("\n")
+        key, choice = (out + ["", ""])[:2]
+        if not choice.strip():
+            return None, None
+        return ("kill" if key == "ctrl-x" else "attach"), procs[int(choice.split()[0]) - 1]
     print("\n".join(lines))
     try:
-        ans = input("attach to # (enter to quit): ").strip()
+        ans = input("attach to # (k # to stop, enter to quit): ").strip()
     except EOFError:
-        return None
+        return None, None
     if not ans:
-        return None
-    if ans.isdigit() and 1 <= int(ans) <= len(procs):
-        return procs[int(ans) - 1]
-    return find(procs, ans)
+        return None, None
+    action = "attach"
+    if ans.lower().startswith("k"):
+        action, ans = "kill", ans[1:].strip()
+    p = find(procs, ans)
+    if not p:
+        print(f"pp: no running pi {ans!r}", file=sys.stderr)
+    return (action, p) if p else (None, None)
 
 
 def find(procs, key):
@@ -286,14 +357,34 @@ def main(argv):
     if not procs:
         print("no pi running")
         return 0
+    if argv and argv[0] == "kill":
+        args = [a for a in argv[1:] if a not in ("-f", "--force")]
+        if len(args) != 1:
+            print("usage: pp kill <name|N> [-f]", file=sys.stderr)
+            return 2
+        p = find(procs, args[0])
+        if not p:
+            print(f"pp: no running pi called {args[0]!r}; `pp ls` lists them", file=sys.stderr)
+            return 1
+        return kill(p, force=len(args) != len(argv) - 1)
     if argv:
         p = find(procs, argv[0])
         if not p:
             print(f"pp: no running pi called {argv[0]!r}; `pp ls` lists them", file=sys.stderr)
             return 1
         return attach(p)
-    p = pick(procs, rs)
-    return attach(p) if p else 0
+    # The menu: stopping one comes back to the menu; attaching leaves it.
+    while procs:
+        action, p = pick(procs, rs)
+        if not p:
+            return 0
+        if action == "attach":
+            return attach(p)
+        kill(p)
+        procs = collect()
+        rs = rows(procs)
+    print("no pi running")
+    return 0
 
 
 if __name__ == "__main__":

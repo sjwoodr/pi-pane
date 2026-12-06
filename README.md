@@ -53,7 +53,20 @@ $S stop review
 pp                # menu of running pi sessions (fzf with a live preview, or a numbered list)
 pp ls             # list them: name, tmux pane or terminal, working/idle, last active, model, directory
 pp review         # attach straight to one: its pi name, its tmux session, or its number
+pp kill review    # stop one, after asking (-f: no question, and even mid-turn)
 ```
+
+In the fzf menu, `enter` attaches, `ctrl-x` stops the highlighted session and
+`esc` quits; in the numbered menu, type `N` to attach or `k N` to stop. After a
+stop, the menu comes back.
+
+Stopping is careful:
+- it refuses a pi that's mid-turn unless you add `-f`;
+- it sends SIGTERM, and SIGKILL only if pi hasn't exited after 5 s;
+- a pi-pane session's tmux session ends with it, but a pi in a pane of another
+  tmux session, or outside tmux, leaves its shell behind;
+- pi saves the conversation as it goes, so `pp` prints how to resume it
+  (`pi --session <id>`).
 
 It finds pi by process, so it also lists pi started outside pi-pane. For a pi
 outside tmux it shows the terminal it's on (there's nothing to attach to).
