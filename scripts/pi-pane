@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# pi-pane: run an interactive pi session in a named tmux session that the user
+# can attach to (and drive) while Claude sends prompts and reads replies.
+#
+#   pi-pane start <name> [--model M] [--dir D] [--tools LIST] [-- <more pi args>]
+#   pi-pane send  <name> [message]        message from the argument, or stdin
+#   pi-pane wait  <name> [--timeout SECS]  until the reply to the last send is done
+#   pi-pane read  <name> [--all]           the reply to the last send (--all: whole scrollback)
+#   pi-pane ask   <name> [message]         send, wait, read
+#   pi-pane status <name> | list | stop <name>
+#
+# The tmux session is "pi-<name>"; attach with: tmux attach -t pi-<name>
+# Everything goes through the one pi process, so both of you see every turn.
+#
+# pi-pane — Author: Steve Woodruff (@sjwoodr). MIT License (see LICENSE).
+set -euo pipefail
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/pi-pane"
+mkdir -p "$STATE_DIR"
+
+die() { echo "pi-pane: $*" >&2; exit 1; }
+target() { echo "pi-$1"; }
+need_session() { tmux has-session -t "$(target "$1")" 2>/dev/null || die "no session $(target "$1") (start it first)"; }
+
+# The visible screen, wrapped lines joined, trailing spaces trimmed.
+screen() { tmux capture-pane -p -J -t "$(target "$1")" | sed -e 's/[[:space:]]*$//'; }
+# The whole scrollback plus the screen, the same way.
+history() { tmux capture-pane -p -J -S - -t "$(target "$1")" | sed -e 's/[[:space:]]*$//'; }
+
+# A rule is a line of box-drawing dashes, possibly with the spinner and
+# "Working" in it. The input box is the text between the last two rules.
+is_rule='^[─]+.*$|^── .*[─]+$'
+busy() { screen "$1" | grep -qE '^── .+ Working ─'; }
+input_text() {
+  screen "$1" | awk -v re="$is_rule" '
+    { lines[NR] = $0 }
+    END {
+      last = 0; prev = 0
+      for (i = 1; i <= NR; i++) if (lines[i] ~ re) { prev = last; last = i }
+      if (prev && last) for (i = prev + 1; i < last; i++) print lines[i]
+    }' | sed -e '/^[[:space:]]*$/d'
+}
+# pi's turn timer in the footer ("⏱ 19.3s · first ..."): it changes when a turn ends.
+turn_line() { screen "$1" | grep -E '⏱' | tail -1 || true; }
+
+cmd_start() {
+  local name="$1"; shift
+  local model="" dir="$PWD" tools="" extra=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --model) model="$2"; shift 2 ;;
+      --dir) dir="$2"; shift 2 ;;
+      --tools) tools="$2"; shift 2 ;;
+      --) shift; extra=("$@"); break ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "name: letters, digits, . _ - only"
+  tmux has-session -t "$(target "$name")" 2>/dev/null && die "session $(target "$name") already exists (attach, or stop it first)"
+  local cmd=(pi -n "$name")
+  [ -n "$model" ] && cmd+=(--model "$model")
+  [ -n "$tools" ] && cmd+=(--tools "$tools")
+  cmd+=("${extra[@]}")
+  tmux new-session -d -s "$(target "$name")" -x 200 -y 50 -c "$dir" "$(printf '%q ' "${cmd[@]}")"
+  # Ready when pi has drawn its input box and the footer names the session.
+  for _ in $(seq 1 60); do
+    sleep 1
+    if screen "$name" | grep -q "• $name\$\|• $name " && [ -z "$(input_text "$name")" ] && ! busy "$name"; then
+      : > "$STATE_DIR/$name.last"
+      echo "started $(target "$name") in $dir: tmux attach -t $(target "$name")"
+      return 0
+    fi
+  done
+  die "pi did not come up in 60 s; look with: tmux attach -t $(target "$name")"
+}
+
+cmd_send() {
+  local name="$1"; shift; need_session "$name"
+  local msg
+  if [ $# -gt 0 ]; then msg="$*"; else msg="$(cat)"; fi
+  [ -n "${msg//[[:space:]]/}" ] || die "empty message"
+  busy "$name" && die "pi is working on a turn; wait for it (pi-pane wait $name)"
+  [ -n "$(input_text "$name")" ] && die "the input box has text in it (someone is typing); not sending"
+  # The last non-empty line of the message marks where the reply starts.
+  printf '%s' "$msg" | sed -e 's/[[:space:]]*$//' | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-80 > "$STATE_DIR/$name.last"
+  turn_line "$name" > "$STATE_DIR/$name.turn"
+  # A bracketed paste keeps a multi-line message whole, and nothing in it is
+  # read as a key: Enter then submits it.
+  printf '%s' "$msg" | tmux load-buffer -b "pi-pane-$name" -
+  tmux paste-buffer -p -d -b "pi-pane-$name" -t "$(target "$name")"
+  sleep 0.3
+  tmux send-keys -t "$(target "$name")" Enter
+}
+
+cmd_wait() {
+  local name="$1"; shift; need_session "$name"
+  local timeout=600
+  [ "${1:-}" = "--timeout" ] && timeout="$2"
+  local before; before="$(cat "$STATE_DIR/$name.turn" 2>/dev/null || true)"
+  local start=$SECONDS stable=0 prev=""
+  while [ $((SECONDS - start)) -lt "$timeout" ]; do
+    sleep 1
+    if busy "$name"; then stable=0; prev=""; continue; fi
+    local now; now="$(turn_line "$name")"
+    # Done: not working, a new turn line, and the screen unchanged for 2 s.
+    # Without pi's turn timer (no ⏱ in the footer), the screen settling for
+    # 4 s after at least 3 s is the only signal.
+    if { [ -n "$now" ] && [ "$now" != "$before" ]; } || { [ -z "$now" ] && [ $((SECONDS - start)) -ge 3 ]; }; then
+      local need=2; [ -z "$now" ] && need=4
+      local snap; snap="$(screen "$name")"
+      if [ "$snap" = "$prev" ]; then stable=$((stable + 1)); else stable=0; prev="$snap"; fi
+      [ "$stable" -ge "$need" ] && return 0
+    fi
+  done
+  die "no finished reply after ${timeout}s (still working, or waiting on a question in the pane)"
+}
+
+cmd_read() {
+  local name="$1"; shift; need_session "$name"
+  if [ "${1:-}" = "--all" ]; then history "$name"; return; fi
+  local marker; marker="$(cat "$STATE_DIR/$name.last" 2>/dev/null || true)"
+  [ -n "$marker" ] || die "nothing sent yet; use --all for the whole session"
+  history "$name" | awk -v m="$marker" -v re="$is_rule" '
+    { lines[NR] = $0 }
+    END {
+      start = 0
+      for (i = 1; i <= NR; i++) if (index(lines[i], m)) start = i
+      if (!start) { print "pi-pane: the last message is not in the scrollback (use --all)" > "/dev/stderr"; exit 1 }
+      for (i = start + 1; i <= NR; i++) { if (lines[i] ~ re) break; print lines[i] }
+    }' | sed -e '/./,$!d' -e 's/^ //'
+}
+
+cmd_status() {
+  local name="$1"; need_session "$name"
+  if busy "$name"; then echo "working"
+  elif [ -n "$(input_text "$name")" ]; then echo "idle, input box has text"
+  else echo "idle"; fi
+  screen "$name" | grep -E "• $name|⏱" | tail -2
+}
+
+sub="${1:-}"; shift || true
+case "$sub" in
+  start) [ $# -ge 1 ] || die "usage: pi-pane start <name> [options]"; cmd_start "$@" ;;
+  send) [ $# -ge 1 ] || die "usage: pi-pane send <name> [message]"; cmd_send "$@" ;;
+  wait) [ $# -ge 1 ] || die "usage: pi-pane wait <name> [--timeout S]"; cmd_wait "$@" ;;
+  read) [ $# -ge 1 ] || die "usage: pi-pane read <name> [--all]"; cmd_read "$@" ;;
+  ask) [ $# -ge 1 ] || die "usage: pi-pane ask <name> [message]"; n="$1"; shift; cmd_send "$n" "$@"; cmd_wait "$n"; cmd_read "$n" ;;
+  status) [ $# -ge 1 ] || die "usage: pi-pane status <name>"; cmd_status "$1" ;;
+  list) tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^pi-' | sed 's/^pi-//' || true ;;
+  stop) [ $# -ge 1 ] || die "usage: pi-pane stop <name>"; tmux kill-session -t "$(target "$1")" && rm -f "$STATE_DIR/$1".* && echo "stopped $(target "$1")" ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -1,0 +1,57 @@
+# pi-pane
+
+A Claude Code skill that runs an interactive [pi](https://pi.dev) session in a
+named tmux session. You attach to it from any terminal and use pi as usual,
+while Claude sends it prompts and reads its replies. It's one pi process with
+one session history, so both of you see every turn.
+
+## Requirements
+
+- [tmux](https://github.com/tmux/tmux) (tested with 3.7)
+- [pi](https://pi.dev) on `PATH` (tested with 1.8.0)
+- Claude Code, to use it as a skill; the script also works on its own
+
+## Install
+
+```bash
+git clone git@github.com:sjwoodr/pi-pane.git ~/.claude/skills/pi-pane
+```
+
+Claude Code picks it up as the `pi-pane` skill (`/pi-pane`).
+
+## Use
+
+```bash
+S=~/.claude/skills/pi-pane/scripts/pi-pane
+$S start review --dir ~/src/myrepo --tools read,grep,find,ls
+tmux attach -t pi-review          # you: drive it, detach with ctrl+b d
+$S ask review "Where is the retry logic for uploads?"
+$S status review                  # working | idle | idle, input box has text
+$S read review --all              # the whole conversation
+$S stop review
+```
+
+| Command | What it does |
+|---|---|
+| `start <name> [--model M] [--dir D] [--tools LIST] [-- pi args]` | Starts `pi -n <name>` in tmux session `pi-<name>` and waits until it's ready |
+| `send <name> [message]` | Sends a message (argument or stdin, multi-line fine) as a bracketed paste, then Enter. Refuses while pi is working or someone is typing in its input box |
+| `wait <name> [--timeout S]` | Waits for the turn to finish (default 600 s) |
+| `read <name> [--all]` | Prints the reply to the last message sent, or the whole scrollback |
+| `ask <name> [message]` | `send`, `wait` and `read` |
+| `status <name>`, `list`, `stop <name>` | What its names say |
+
+## How it knows a turn is done
+
+pi draws `── <spinner> Working ───` above its input box while it works. A turn
+is done when that's gone and the screen has been steady for 2 seconds after
+the footer's turn timer (`⏱ ...`, from a turn-timer extension such as
+pi-tacklebox's) changed. Without a timer, it waits for the screen to be steady
+for 4 seconds.
+
+pi works best when tmux sets `extended-keys-format csi-u`
+(`set -g extended-keys-format csi-u` in your tmux config); pi warns when it
+doesn't.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

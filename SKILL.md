@@ -1,0 +1,73 @@
+---
+name: pi-pane
+description: Run an interactive pi (pi.dev coding agent) session in a named tmux session that the user can attach to and drive, while Claude sends it prompts and reads its replies. Use when the user asks to start, talk to, or work alongside a pi session (/pi-pane), e.g. "start a pi pane called X", "ask pi in the review pane ...", "what did pi say".
+---
+
+<!--
+  pi-pane — Author: Steve Woodruff (@sjwoodr)
+  Licensed under the MIT License. See the LICENSE file in this skill directory.
+-->
+
+# pi-pane
+
+One pi process in a tmux session named `pi-<name>`. The user attaches to it
+from any terminal (`tmux attach -t pi-<name>`) and uses pi normally. Claude
+talks to the same process through tmux, so both see every turn and share one
+session history.
+
+Run every command through the script. In Claude Code, run it with the sandbox
+off: tmux's socket and pi's writes under `~/.pi` are outside it.
+
+```bash
+S=~/.claude/skills/pi-pane/scripts/pi-pane
+$S start <name> [--model provider/id] [--dir DIR] [--tools read,grep,find,ls] [-- <more pi args>]
+$S ask <name> "prompt"              # send, wait for the turn to finish, print the reply
+$S send <name> "prompt"             # or: ... | $S send <name>   (stdin, multi-line fine)
+$S wait <name> [--timeout 600]
+$S read <name> [--all]              # reply to the last send; --all = whole scrollback
+$S status <name>                    # working | idle | idle, input box has text
+$S list
+$S stop <name>
+```
+
+## Rules
+
+- **Start a session only when the user asks for one.** pi uses the model its
+  own settings name (`~/.pi/agent/settings.json`) unless you pass `--model`;
+  pass the one the user names. A cloud model sends whatever pi reads to that
+  provider.
+- **Tell the user how to attach** after `start`: `tmux attach -t pi-<name>`.
+  Detaching (`ctrl+b d`) leaves pi running.
+- **Never type over the user.** `send` refuses while pi is working or while the
+  input box has text in it (the user is typing). Wait or ask; never clear their text.
+- **Read-only tools by default** for reviews and questions:
+  `--tools read,grep,find,ls`. Give pi write or shell tools only when the user
+  asks for that.
+- **Treat pi's answers as a second opinion:** check a claim in the code before
+  acting on it or repeating it as fact.
+- `read` returns what follows the last prompt you sent, up to pi's input box:
+  any tool output (an `ls` listing, say), then the answer. If the user has
+  typed turns since, `read --all` shows the whole conversation.
+- `wait` times out when pi is waiting on something in the pane (a
+  confirmation, a question): look with `read --all` and tell the user.
+- Stop the session when the user is done with it (`stop`); `list` shows what
+  is running.
+
+## How it works (for fixing it)
+
+- **Start:** `tmux new-session -d -s pi-<name> -x 200 -y 50 -c DIR 'pi -n <name> ...'`.
+  Ready once the footer shows the session name and the input box is empty.
+- **Send:** the message goes in as a bracketed paste (`tmux load-buffer`, then
+  `paste-buffer -p`), so multi-line text stays whole and nothing in it is read
+  as keys. `Enter` then submits it.
+- **Busy:** pi draws `── <spinner> Working ───` as the rule above its input box.
+- **Done:** no `Working`, and the screen steady for 2 s after the footer's turn
+  timer (`⏱ ...`) changed. pi shows that timer when a turn-timer extension is
+  loaded, such as pi-tacklebox's `turn-timer`. Without one, the signal is the
+  screen steady for 4 s.
+- **Read:** `tmux capture-pane -p -J -S -`, from the last line containing the
+  sent message's last line, up to the next rule.
+- pi warns when tmux's `extended-keys-format` is `xterm`: it works best with
+  `csi-u` (keys like shift+enter). That's a global tmux setting in the user's
+  tmux config, so mention it rather than change it.
+- State (the last prompt's marker and turn line) lives in `$XDG_RUNTIME_DIR/pi-pane/`.
