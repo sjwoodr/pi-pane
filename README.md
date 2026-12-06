@@ -14,7 +14,7 @@ one session history, so both of you see every turn.
 ## Install
 
 ```bash
-git clone git@github.com:sjwoodr/pi-pane.git ~/.claude/skills/pi-pane
+git clone https://github.com/sjwoodr/pi-pane.git ~/.claude/skills/pi-pane
 ```
 
 Claude Code picks it up as the `pi-pane` skill (`/pi-pane`).
@@ -86,6 +86,12 @@ for 4 seconds.
 pi works best when tmux sets `extended-keys-format csi-u`
 (`set -g extended-keys-format csi-u` in your tmux config); pi warns when it
 doesn't.
+
+## See also
+
+- [pi-tacklebox](https://github.com/sjwoodr/pi-tacklebox): extensions for pi, mostly for local
+  models on Ollama: a thinking-token cap, a turn timer, nudges for broken tool calls, background
+  jobs, a sandbox and more. Its turn-timer is the footer timer pi-pane watches.
 
 ## License
 
