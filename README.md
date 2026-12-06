@@ -56,9 +56,10 @@ pp review         # attach straight to one: its pi name, its tmux session, or it
 pp kill review    # stop one, after asking (-f: no question, and even mid-turn)
 ```
 
-In the fzf menu, `enter` attaches, `ctrl-x` stops the highlighted session and
-`esc` quits; in the numbered menu, type `N` to attach or `k N` to stop. After a
-stop, the menu comes back.
+In the fzf menu, `enter` attaches, `ctrl-x` stops the highlighted session,
+`ctrl-r` refreshes the list and `esc` quits. In the numbered menu, type `N` to
+attach, `k N` to stop or `r` to refresh. After a stop, the menu comes back.
+`PP_NO_FZF=1` gives the numbered menu even when fzf is installed.
 
 Stopping is careful:
 - it refuses a pi that's mid-turn unless you add `-f`;
