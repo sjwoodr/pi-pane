@@ -20,7 +20,7 @@ off: tmux's socket and pi's writes under `~/.pi` are outside it.
 
 ```bash
 S=~/.claude/skills/pi-pane/scripts/pi-pane
-$S start <name> [--model provider/id] [--dir DIR] [--tools read,grep,find,ls] [-- <more pi args>]
+$S start <name> [--model provider/id] [--dir DIR] [--tools read,grep,find,ls] [--login] [-- <more pi args>]
 $S ask <name> "prompt"              # send, wait for the turn to finish, print the reply
 $S send <name> "prompt"             # or: ... | $S send <name>   (stdin, multi-line fine)
 $S wait <name> [--timeout 600]
@@ -43,6 +43,10 @@ $S stop <name>
 - **Read-only tools by default** for reviews and questions:
   `--tools read,grep,find,ls`. Give pi write or shell tools only when the user
   asks for that.
+- **`--login` only when pi needs the user's profile** (an API token for its
+  bash tool, say): it starts pi from a login shell, so pi sees everything the
+  profile exports. Pair it with a local model unless the user says otherwise,
+  since anything pi prints goes to its model's provider.
 - **Treat pi's answers as a second opinion:** check a claim in the code before
   acting on it or repeating it as fact.
 - `read` returns pi's turn after the last prompt you sent: its tool calls,
@@ -59,6 +63,8 @@ $S stop <name>
 
 - **Start:** `tmux new-session -d -s pi-<name> -x 200 -y 50 -c DIR 'pi -n <name> ...'`.
   Ready once the footer shows the session name and the input box is empty.
+  With `--login` the command is `bash -lc 'exec pi ...'`: pi stays the pane's
+  process, with the profile's environment.
 - **Send:** the message goes in as a bracketed paste (`tmux load-buffer`, then
   `paste-buffer -p`), so multi-line text stays whole and nothing in it is read
   as keys. `Enter` then submits it.

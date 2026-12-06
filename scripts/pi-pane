@@ -2,7 +2,7 @@
 # pi-pane: run an interactive pi session in a named tmux session that the user
 # can attach to (and drive) while Claude sends prompts and reads replies.
 #
-#   pi-pane start <name> [--model M] [--dir D] [--tools LIST] [-- <more pi args>]
+#   pi-pane start <name> [--model M] [--dir D] [--tools LIST] [--login] [-- <more pi args>]
 #   pi-pane send  <name> [message]        message from the argument, or stdin
 #   pi-pane wait  <name> [--timeout SECS]  until the reply to the last send is done
 #   pi-pane read  <name> [--all|--screen]  the reply to the last send (--all: whole conversation)
@@ -45,12 +45,13 @@ turn_line() { screen "$1" | grep -E '⏱' | tail -1 || true; }
 
 cmd_start() {
   local name="$1"; shift
-  local model="" dir="$PWD" tools="" extra=()
+  local model="" dir="$PWD" tools="" login=0 extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --model) model="$2"; shift 2 ;;
       --dir) dir="$2"; shift 2 ;;
       --tools) tools="$2"; shift 2 ;;
+      --login) login=1; shift ;;
       --) shift; extra=("$@"); break ;;
       *) die "unknown option $1" ;;
     esac
@@ -61,7 +62,13 @@ cmd_start() {
   [ -n "$model" ] && cmd+=(--model "$model")
   [ -n "$tools" ] && cmd+=(--tools "$tools")
   cmd+=("${extra[@]}")
-  tmux new-session -d -s "$(target "$name")" -x 200 -y 50 -c "$dir" "$(printf '%q ' "${cmd[@]}")"
+  local run; run="$(printf '%q ' "${cmd[@]}")"
+  # --login: run pi from a login shell, so it (and its bash tool) gets what the
+  # user's profile sets, such as API tokens. The tmux server's environment may
+  # not have them, and a secret passed with -e would show in the process list.
+  # exec keeps pi as the pane's process.
+  [ "$login" = 1 ] && run="bash -lc $(printf '%q' "exec $run")"
+  tmux new-session -d -s "$(target "$name")" -x 200 -y 50 -c "$dir" "$run"
   # Ready when pi has drawn its input box and the footer names the session.
   for _ in $(seq 1 60); do
     sleep 1

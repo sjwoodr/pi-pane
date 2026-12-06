@@ -40,7 +40,7 @@ $S stop review
 
 | Command | What it does |
 |---|---|
-| `start <name> [--model M] [--dir D] [--tools LIST] [-- pi args]` | Starts `pi -n <name>` in tmux session `pi-<name>` and waits until it's ready |
+| `start <name> [--model M] [--dir D] [--tools LIST] [--login] [-- pi args]` | Starts `pi -n <name>` in tmux session `pi-<name>` and waits until it's ready. `--login` starts pi from a login shell, so it and its bash tool get what your profile sets (API tokens, say) when the tmux server's environment doesn't have it |
 | `send <name> [message]` | Sends a message (argument or stdin, multi-line fine) as a bracketed paste, then Enter. Refuses while pi is working or someone is typing in its input box |
 | `wait <name> [--timeout S]` | Waits for the turn to finish (default 600 s) |
 | `read <name> [--all\|--screen]` | Prints pi's turn after the last message sent (tool calls, output, answer), the whole conversation, or the raw pane. Reads pi's session file, so a resized pane doesn't matter |
