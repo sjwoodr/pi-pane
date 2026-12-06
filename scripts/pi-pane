@@ -63,12 +63,20 @@ cmd_start() {
   [ -n "$tools" ] && cmd+=(--tools "$tools")
   cmd+=("${extra[@]}")
   local run; run="$(printf '%q ' "${cmd[@]}")"
+  # The caller's Claude Code session variables (a messaging token and socket
+  # among them) must not reach pi. Strip them from tmux, since a server it
+  # starts keeps its environment for every later session, and again in the
+  # pane, since a server that already runs may have them.
+  local strip=() v
+  for v in $(compgen -e); do case "$v" in CLAUDECODE|CLAUDE_*|XCLAUDE_*) strip+=(-u "$v") ;; esac; done
+  local clean='for v in $(compgen -e); do case $v in CLAUDECODE|CLAUDE_*|XCLAUDE_*) unset "$v" ;; esac; done; '
   # --login: run pi from a login shell, so it (and its bash tool) gets what the
   # user's profile sets, such as API tokens. The tmux server's environment may
   # not have them, and a secret passed with -e would show in the process list.
   # exec keeps pi as the pane's process.
-  [ "$login" = 1 ] && run="bash -lc $(printf '%q' "exec $run")"
-  tmux new-session -d -s "$(target "$name")" -x 200 -y 50 -c "$dir" "$run"
+  local flag=-c; [ "$login" = 1 ] && flag=-lc
+  run="bash $flag $(printf '%q' "${clean}exec $run")"
+  env "${strip[@]}" tmux new-session -d -s "$(target "$name")" -x 200 -y 50 -c "$dir" "$run"
   # Ready when pi has drawn its input box and the footer names the session.
   for _ in $(seq 1 60); do
     sleep 1
