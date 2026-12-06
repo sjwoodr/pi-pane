@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""pp: list running pi sessions and attach to the ones in tmux.
+
+  pp                 menu of running pi sessions (fzf with a screen preview,
+                     or a numbered list); pick one in tmux to attach to it
+  pp ls | -l         list them and exit
+  pp <name|N>        attach straight to one: its pi name, its tmux session
+                     (pi-<name>), or its number from `pp ls`
+  pp -h | --help     this text
+
+A pi running outside tmux is listed with its terminal, but can't be attached
+to from here. Sessions started with the pi-pane skill are tmux sessions
+named pi-<name>.
+
+pp is part of the pi-pane skill. Author: Steve Woodruff (@sjwoodr). MIT License.
+"""
+import calendar
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SESSIONS = Path.home() / ".pi" / "agent" / "sessions"
+
+
+def sh(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, check=False).stdout
+    except FileNotFoundError:
+        return ""
+
+
+def pi_pids():
+    """Running pi processes: pi sets its process name to "pi"."""
+    pids = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            if (d / "comm").read_text().strip() == "pi":
+                pids.append(int(d.name))
+        except OSError:
+            pass
+    return pids
+
+
+def ppid(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def start_time(pid):
+    """Process start as a Unix time."""
+    try:
+        ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        return time.time() - uptime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError):
+        return 0.0
+
+
+def tty(pid):
+    out = sh("ps", "-o", "tty=", "-p", str(pid)).strip()
+    return f"/dev/{out}" if out and out != "?" else "?"
+
+
+def tmux_panes():
+    """pane pid -> (session, target) for every tmux pane."""
+    panes = {}
+    fmt = "#{pane_pid}\t#{session_name}\t#{session_name}:#{window_index}.#{pane_index}"
+    for line in sh("tmux", "list-panes", "-a", "-F", fmt).splitlines():
+        p, sess, target = line.split("\t")
+        panes[int(p)] = (sess, target)
+    return panes
+
+
+def read_session(path):
+    """(name, model) from a pi session file."""
+    name, model = "", ""
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") == "session_info" and e.get("name"):
+                    name = e["name"]
+                elif e.get("type") == "model_change":
+                    model = f'{e.get("provider", "")}/{e.get("modelId", "")}'
+    except OSError:
+        pass
+    return name, model
+
+
+def session_files_for(cwd):
+    d = SESSIONS / ("-" + cwd.replace("/", "-") + "--")
+    return sorted(d.glob("*.jsonl")) if d.is_dir() else []
+
+
+def match_sessions(procs):
+    """Give each pi the session file of its directory written since it
+    started, closest start first. pi keeps no file open, so this is a guess
+    when two pis share a directory and both resumed old sessions."""
+    taken = set()
+    for p in sorted(procs, key=lambda p: p["started"]):
+        best, best_score = None, None
+        for f in session_files_for(p["cwd"]):
+            if f in taken:
+                continue
+            mtime = f.stat().st_mtime
+            if mtime < p["started"] - 5:
+                continue  # not touched since this pi started
+            try:
+                created = calendar.timegm(time.strptime(f.name[:19], "%Y-%m-%dT%H-%M-%S"))
+            except ValueError:
+                created = mtime
+            score = abs(created - p["started"]) if created >= p["started"] - 5 else 1e9 - mtime
+            if best_score is None or score < best_score:
+                best, best_score = f, score
+        if best:
+            taken.add(best)
+            p["file"] = best
+            p["name"], p["model"] = read_session(best)
+            p["active"] = best.stat().st_mtime
+
+
+def default_model():
+    try:
+        s = json.loads((Path.home() / ".pi" / "agent" / "settings.json").read_text())
+        return f'{s.get("defaultProvider", "")}/{s.get("defaultModel", "")}'.strip("/")
+    except (OSError, ValueError):
+        return ""
+
+
+def name_from_parent(pid):
+    """`-n NAME` / `--name NAME` in the parent's command line, e.g. sh -c 'pi -n x'."""
+    try:
+        args = Path(f"/proc/{ppid(pid)}/cmdline").read_text().split("\0")
+    except OSError:
+        return ""
+    words = " ".join(args).split()
+    for i, w in enumerate(words[:-1]):
+        if w in ("-n", "--name"):
+            return words[i + 1].strip("'\"")
+        if w.startswith("--name="):
+            return w.split("=", 1)[1].strip("'\"")
+    return ""
+
+
+def busy(target):
+    screen = sh("tmux", "capture-pane", "-p", "-t", target)
+    return any(l.startswith("── ") and " Working " in l for l in screen.splitlines())
+
+
+def collect():
+    panes = tmux_panes()
+    procs = []
+    for pid in pi_pids():
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        p = {"pid": pid, "cwd": cwd, "started": start_time(pid), "name": "", "model": "",
+             "active": 0.0, "session": "", "target": "", "tty": tty(pid)}
+        a = pid
+        for _ in range(20):
+            if a in panes:
+                p["session"], p["target"] = panes[a]
+                break
+            a = ppid(a)
+            if a <= 1:
+                break
+        procs.append(p)
+    match_sessions(procs)
+    default = default_model()
+    for p in procs:
+        # pi writes its session file at the first message, so a fresh one has
+        # none yet: take the name from pi-pane's tmux session (pi-<name>), or
+        # from `-n NAME` on the command that started it (pi itself overwrites
+        # its own command line).
+        if not p["name"]:
+            if p["session"].startswith("pi-"):
+                p["name"] = p["session"][3:]
+            else:
+                p["name"] = name_from_parent(p["pid"])
+        if not p["model"] and default:
+            p["model"] = default + " (default)"
+        p["state"] = ("working" if busy(p["target"]) else "idle") if p["target"] else "-"
+    # tmux ones first, then by name
+    procs.sort(key=lambda p: (not p["target"], p["name"] or p["session"], p["pid"]))
+    return procs
+
+
+def ago(t):
+    if not t:
+        return "-"
+    s = int(time.time() - t)
+    return f"{s}s" if s < 60 else f"{s // 60}m" if s < 3600 else f"{s // 3600}h" if s < 86400 else f"{s // 86400}d"
+
+
+def short(path):
+    home = str(Path.home())
+    return "~" + path[len(home):] if path.startswith(home) else path
+
+
+def rows(procs):
+    out = []
+    for i, p in enumerate(procs, 1):
+        where = f"tmux {p['target']}" if p["target"] else f"no tmux ({p['tty']})"
+        out.append([str(i), p["name"] or "?", where, p["state"], ago(p["active"]),
+                    p["model"] or "?", short(p["cwd"])])
+    return out
+
+
+HEAD = ["#", "NAME", "WHERE", "STATE", "ACTIVE", "MODEL", "DIR"]
+
+
+def table(rs):
+    widths = [max(len(r[i]) for r in rs + [HEAD]) for i in range(len(HEAD))]
+    fmt = lambda r: "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip()
+    return [fmt(HEAD)] + [fmt(r) for r in rs]
+
+
+def attach(p):
+    if not p["target"]:
+        print(f"pp: {p['name'] or 'pid ' + str(p['pid'])} runs outside tmux, on {p['tty']} "
+              f"in {short(p['cwd'])}; go to that terminal.", file=sys.stderr)
+        return 1
+    sess, target = p["session"], p["target"]
+    if os.environ.get("TMUX"):
+        os.execvp("tmux", ["tmux", "switch-client", "-t", target])
+    window = target.rsplit(".", 1)[0]
+    os.execvp("tmux", ["tmux", "attach", "-t", sess, ";", "select-window", "-t", window,
+                       ";", "select-pane", "-t", target])
+
+
+def pick(procs, rs):
+    lines = table(rs)
+    if sys.stdin.isatty() and sys.stdout.isatty() and sh("sh", "-c", "command -v fzf").strip():
+        preview = ("t=$(echo {} | awk '{print $3}'); "
+                   "case \"$t\" in tmux) tmux capture-pane -p -e -t \"$(echo {} | awk '{print $4}')\";; "
+                   "*) echo 'not in tmux: nothing to preview';; esac")
+        r = subprocess.run(["fzf", "--header-lines=1", "--ansi", "--no-sort", "--reverse",
+                            "--prompt=pi> ", "--preview", preview, "--preview-window=down,60%"],
+                           input="\n".join(lines), capture_output=False, stdout=subprocess.PIPE, text=True)
+        choice = r.stdout.strip()
+        if not choice:
+            return None
+        return procs[int(choice.split()[0]) - 1]
+    print("\n".join(lines))
+    try:
+        ans = input("attach to # (enter to quit): ").strip()
+    except EOFError:
+        return None
+    if not ans:
+        return None
+    if ans.isdigit() and 1 <= int(ans) <= len(procs):
+        return procs[int(ans) - 1]
+    return find(procs, ans)
+
+
+def find(procs, key):
+    if key.isdigit() and 1 <= int(key) <= len(procs):
+        return procs[int(key) - 1]
+    for p in procs:
+        if key in (p["name"], p["session"], p["target"]) or ("pi-" + key) == p["session"]:
+            return p
+    return None
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    procs = collect()
+    rs = rows(procs)
+    if argv and argv[0] in ("ls", "-l", "list"):
+        print("\n".join(table(rs)) if procs else "no pi running")
+        return 0
+    if not procs:
+        print("no pi running")
+        return 0
+    if argv:
+        p = find(procs, argv[0])
+        if not p:
+            print(f"pp: no running pi called {argv[0]!r}; `pp ls` lists them", file=sys.stderr)
+            return 1
+        return attach(p)
+    p = pick(procs, rs)
+    return attach(p) if p else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

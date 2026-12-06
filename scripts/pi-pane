@@ -215,7 +215,7 @@ case "$sub" in
   start) [ $# -ge 1 ] || die "usage: pi-pane start <name> [options]"; cmd_start "$@" ;;
   send) [ $# -ge 1 ] || die "usage: pi-pane send <name> [message]"; cmd_send "$@" ;;
   wait) [ $# -ge 1 ] || die "usage: pi-pane wait <name> [--timeout S]"; cmd_wait "$@" ;;
-  read) [ $# -ge 1 ] || die "usage: pi-pane read <name> [--all]"; cmd_read "$@" ;;
+  read) [ $# -ge 1 ] || die "usage: pi-pane read <name> [--all|--screen]"; cmd_read "$@" ;;
   ask) [ $# -ge 1 ] || die "usage: pi-pane ask <name> [message]"; n="$1"; shift; cmd_send "$n" "$@"; cmd_wait "$n"; cmd_read "$n" ;;
   status) [ $# -ge 1 ] || die "usage: pi-pane status <name>"; cmd_status "$1" ;;
   list) tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^pi-' | sed 's/^pi-//' || true ;;

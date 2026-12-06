@@ -19,6 +19,13 @@ git clone git@github.com:sjwoodr/pi-pane.git ~/.claude/skills/pi-pane
 
 Claude Code picks it up as the `pi-pane` skill (`/pi-pane`).
 
+`scripts/pp` lists every running pi, in tmux or not, and attaches you to the
+tmux ones. To have it on your `PATH`:
+
+```bash
+ln -s ~/.claude/skills/pi-pane/scripts/pp ~/bin/pp
+```
+
 ## Use
 
 ```bash
@@ -39,6 +46,20 @@ $S stop review
 | `read <name> [--all\|--screen]` | Prints pi's turn after the last message sent (tool calls, output, answer), the whole conversation, or the raw pane. Reads pi's session file, so a resized pane doesn't matter |
 | `ask <name> [message]` | `send`, `wait` and `read` |
 | `status <name>`, `list`, `stop <name>` | What its names say |
+
+## pp: list and attach
+
+```bash
+pp                # menu of running pi sessions (fzf with a live preview, or a numbered list)
+pp ls             # list them: name, tmux pane or terminal, working/idle, last active, model, directory
+pp review         # attach straight to one: its pi name, its tmux session, or its number
+```
+
+It finds pi by process, so it also lists pi started outside pi-pane. For a pi
+outside tmux it shows the terminal it's on (there's nothing to attach to).
+Names and models come from pi's session files. A pi that hasn't been sent a
+message yet has no file, so its name comes from its `pi-<name>` tmux session
+or the `-n` it was started with.
 
 ## How it knows a turn is done
 
