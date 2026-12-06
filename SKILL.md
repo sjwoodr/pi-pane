@@ -24,7 +24,7 @@ $S start <name> [--model provider/id] [--dir DIR] [--tools read,grep,find,ls] [-
 $S ask <name> "prompt"              # send, wait for the turn to finish, print the reply
 $S send <name> "prompt"             # or: ... | $S send <name>   (stdin, multi-line fine)
 $S wait <name> [--timeout 600]
-$S read <name> [--all]              # reply to the last send; --all = whole scrollback
+$S read <name> [--all|--screen]     # reply to the last send; --all = whole conversation; --screen = raw pane
 $S status <name>                    # working | idle | idle, input box has text
 $S list
 $S stop <name>
@@ -45,9 +45,11 @@ $S stop <name>
   asks for that.
 - **Treat pi's answers as a second opinion:** check a claim in the code before
   acting on it or repeating it as fact.
-- `read` returns what follows the last prompt you sent, up to pi's input box:
-  any tool output (an `ls` listing, say), then the answer. If the user has
-  typed turns since, `read --all` shows the whole conversation.
+- `read` returns pi's turn after the last prompt you sent: its tool calls,
+  their output (15 lines each at most), then its answer. `read --all` shows the
+  whole conversation, including turns the user typed and their `!` commands.
+  Both read pi's session file, so they work however the user's terminal is
+  sized; `--screen` dumps the raw pane instead.
 - `wait` times out when pi is waiting on something in the pane (a
   confirmation, a question): look with `read --all` and tell the user.
 - Stop the session when the user is done with it (`stop`); `list` shows what
@@ -65,8 +67,12 @@ $S stop <name>
   timer (`⏱ ...`) changed. pi shows that timer when a turn-timer extension is
   loaded, such as pi-tacklebox's `turn-timer`. Without one, the signal is the
   screen steady for 4 s.
-- **Read:** `tmux capture-pane -p -J -S -`, from the last line containing the
-  sent message's last line, up to the next rule.
+- **Read:** from pi's session file, not the screen. When a terminal attaches
+  at another size, pi redraws and the tmux scrollback is lost. The file is
+  `~/.pi/agent/sessions/-<cwd with / as ->--/*.jsonl`: the newest one whose
+  `session_info` has this session's name (pi-pane always passes `-n <name>`).
+  pi writes it at the first message. `read` prints the messages after the
+  last user message containing the sent text's last line.
 - pi warns when tmux's `extended-keys-format` is `xterm`: it works best with
   `csi-u` (keys like shift+enter). That's a global tmux setting in the user's
   tmux config, so mention it rather than change it.

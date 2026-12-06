@@ -5,7 +5,7 @@
 #   pi-pane start <name> [--model M] [--dir D] [--tools LIST] [-- <more pi args>]
 #   pi-pane send  <name> [message]        message from the argument, or stdin
 #   pi-pane wait  <name> [--timeout SECS]  until the reply to the last send is done
-#   pi-pane read  <name> [--all]           the reply to the last send (--all: whole scrollback)
+#   pi-pane read  <name> [--all|--screen]  the reply to the last send (--all: whole conversation)
 #   pi-pane ask   <name> [message]         send, wait, read
 #   pi-pane status <name> | list | stop <name>
 #
@@ -115,19 +115,91 @@ cmd_wait() {
   die "no finished reply after ${timeout}s (still working, or waiting on a question in the pane)"
 }
 
+# pi's session file for this pane: in pi's sessions folder for the pane's
+# directory, the newest file whose session_info carries this session's name
+# (pi-pane always starts pi with -n <name>). pi writes it at the first message.
+session_file() {
+  local name="$1" pid cwd dir
+  pid="$(tmux display -p -t "$(target "$name")" '#{pane_pid}')"
+  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || tmux display -p -t "$(target "$name")" '#{pane_current_path}')"
+  dir="$HOME/.pi/agent/sessions/-${cwd//\//-}--"
+  [ -d "$dir" ] || return 1
+  local f
+  for f in $(ls -t "$dir"/*.jsonl 2>/dev/null); do
+    if grep -m1 '"type":"session_info"' "$f" | grep -qF "\"name\":\"$name\""; then echo "$f"; return 0; fi
+  done
+  return 1
+}
+
+# Reads the conversation from pi's session file, not the screen: a terminal
+# attaching at another size makes pi redraw and drop the tmux scrollback.
 cmd_read() {
   local name="$1"; shift; need_session "$name"
-  if [ "${1:-}" = "--all" ]; then history "$name"; return; fi
+  local mode="last"
+  case "${1:-}" in --all) mode="all" ;; --screen) history "$name"; return ;; esac
+  local file; file="$(session_file "$name")" || die "no session file for $name yet (pi writes it at the first message); try: read $name --screen"
   local marker; marker="$(cat "$STATE_DIR/$name.last" 2>/dev/null || true)"
-  [ -n "$marker" ] || die "nothing sent yet; use --all for the whole session"
-  history "$name" | awk -v m="$marker" -v re="$is_rule" '
-    { lines[NR] = $0 }
-    END {
-      start = 0
-      for (i = 1; i <= NR; i++) if (index(lines[i], m)) start = i
-      if (!start) { print "pi-pane: the last message is not in the scrollback (use --all)" > "/dev/stderr"; exit 1 }
-      for (i = start + 1; i <= NR; i++) { if (lines[i] ~ re) break; print lines[i] }
-    }' | sed -e '/./,$!d' -e 's/^ //'
+  python3 - "$file" "$mode" "$marker" <<'PY'
+import json, sys
+path, mode, marker = sys.argv[1], sys.argv[2], sys.argv[3]
+msgs = []
+for line in open(path):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("type") == "message":
+        msgs.append(e.get("message", {}))
+
+def text(m, kinds=("text",)):
+    c = m.get("content")
+    if isinstance(c, str):
+        return c
+    return "\n".join(p.get("text", "") for p in c or [] if isinstance(p, dict) and p.get("type") in kinds)
+
+def show(m, all_roles):
+    role = m.get("role")
+    parts = m.get("content") if isinstance(m.get("content"), list) else []
+    out = []
+    if role == "user" and all_roles:
+        out.append("## user\n" + text(m))
+    elif role == "assistant":
+        for p in parts:
+            if p.get("type") == "toolCall":
+                args = json.dumps(p.get("arguments", {}), ensure_ascii=False)
+                out.append(f"[tool {p.get('name')} {args[:200]}]")
+            elif p.get("type") == "text" and p.get("text", "").strip():
+                out.append(("## pi\n" if all_roles else "") + p["text"].strip())
+    elif role == "toolResult":
+        body = text(m).strip().splitlines()
+        more = f"\n  ... ({len(body) - 15} more lines)" if len(body) > 15 else ""
+        out.append("\n".join("  " + l for l in body[:15]) + more)
+    elif role == "bashExecution" and all_roles:
+        # A `!command` typed in the pane: pi records the command and its output.
+        body = (m.get("output") or "").rstrip().splitlines()
+        more = f"\n  ... ({len(body) - 15} more lines)" if len(body) > 15 else ""
+        out.append(f"## bash\n$ {m.get('command', '')}\n" + "\n".join("  " + l for l in body[:15]) + more)
+    return out
+
+if mode == "all":
+    for m in msgs:
+        for o in show(m, True):
+            print(o, end="\n\n")
+    sys.exit(0)
+
+# The turn after the last user message holding the marker (the last line of
+# what was sent), or after the last user message at all.
+users = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
+if not users:
+    sys.exit("pi-pane: no user message in the session yet")
+hit = [i for i in users if marker and marker in text(msgs[i])]
+start = (hit or users)[-1]
+for m in msgs[start + 1:]:
+    if m.get("role") == "user":
+        break
+    for o in show(m, False):
+        print(o, end="\n\n")
+PY
 }
 
 cmd_status() {

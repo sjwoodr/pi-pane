@@ -36,7 +36,7 @@ $S stop review
 | `start <name> [--model M] [--dir D] [--tools LIST] [-- pi args]` | Starts `pi -n <name>` in tmux session `pi-<name>` and waits until it's ready |
 | `send <name> [message]` | Sends a message (argument or stdin, multi-line fine) as a bracketed paste, then Enter. Refuses while pi is working or someone is typing in its input box |
 | `wait <name> [--timeout S]` | Waits for the turn to finish (default 600 s) |
-| `read <name> [--all]` | Prints the reply to the last message sent, or the whole scrollback |
+| `read <name> [--all\|--screen]` | Prints pi's turn after the last message sent (tool calls, output, answer), the whole conversation, or the raw pane. Reads pi's session file, so a resized pane doesn't matter |
 | `ask <name> [message]` | `send`, `wait` and `read` |
 | `status <name>`, `list`, `stop <name>` | What its names say |
 
