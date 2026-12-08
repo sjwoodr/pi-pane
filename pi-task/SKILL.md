@@ -85,8 +85,10 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    ...
    EOF
    ```
-5. **Wait:** `$S wait task-<slug> --timeout <seconds>` (default 600). On a
-   timeout, `$S read task-<slug> --all`: pi is usually waiting on a question or
+5. **Wait:** `$S wait task-<slug> --timeout <seconds>` (default 600), in the
+   background (Claude Code: `run_in_background`), so the user can talk to you
+   while pi works and you are told when it finishes. It blocks on pi-pane's
+   run signal, not a poll. On a timeout, `$S read task-<slug> --all`: pi is usually waiting on a question or
    a confirmation in the pane. Pass it to the user; do not answer for them.
 6. **Read** pi's reply with `$S read task-<slug>` and find the report lines.
    No `RESULT` line counts as failed. On `needs-user`, tell the user now, with

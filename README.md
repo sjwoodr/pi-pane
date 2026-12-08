@@ -96,11 +96,17 @@ and a session that must not reach MCP servers adds `-- --no-mcp`.
 
 ## How it knows a turn is done
 
-pi draws `── <spinner> Working ───` above its input box while it works. A turn
-is done when that's gone and the screen has been steady for 2 seconds after
-the footer's turn timer (`⏱ ...`, from a turn-timer extension such as
-pi-tacklebox's) changed. Without a timer, it waits for the screen to be steady
-for 4 seconds.
+`start` loads a small extension of pi-pane's own, `extensions/pane-signal.ts`.
+When pi finishes a run, it writes the time to a state file and a line to a
+named pipe in pi-pane's state folder (`$XDG_RUNTIME_DIR/pi-pane`), and `wait`
+blocks reading that pipe, so it wakes as soon as pi is done without polling.
+Run `wait` in the background and you are told when pi finishes.
+
+If pi did not load the extension, `start` says so and `wait` watches the screen
+instead: pi draws `── <spinner> Working ───` above its input box while it
+works, and a turn is done when that's gone and the screen has been steady for
+2 seconds after the footer's turn timer (`⏱ ...`, from a turn-timer extension
+such as pi-tacklebox's) changed, or for 4 seconds without a timer.
 
 pi works best when tmux sets `extended-keys-format csi-u`
 (`set -g extended-keys-format csi-u` in your tmux config); pi warns when it

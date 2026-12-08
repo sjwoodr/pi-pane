@@ -78,7 +78,12 @@ cmd_start() {
     die "not starting pi in $real, which holds your home folder: pass --dir with a project folder"
   fi
   dir="$real"
-  local cmd=(pi -n "$name")
+  # pane-signal.ts marks the end of each run in $STATE_DIR/<name>.state and on
+  # the <name>.fifo pipe, so wait can block instead of watching the screen.
+  local ext; ext="$(cd "$(dirname "${BASH_SOURCE[0]}")/../extensions" && pwd -P)/pane-signal.ts"
+  rm -f "$STATE_DIR/$name".*
+  mkfifo "$STATE_DIR/$name.fifo"
+  local cmd=(pi -n "$name" -e "$ext")
   [ -n "$model" ] && cmd+=(--model "$model")
   [ -n "$tools" ] && cmd+=(--tools "$tools")
   cmd+=("${extra[@]}")
@@ -95,7 +100,7 @@ cmd_start() {
   # not have them, and a secret passed with -e would show in the process list.
   # exec keeps pi as the pane's process.
   local flag=-c; [ "$login" = 1 ] && flag=-lc
-  run="bash $flag $(printf '%q' "${clean}exec $run")"
+  run="bash $flag $(printf '%q' "${clean}export PI_PANE_SIGNAL=$(printf '%q' "$STATE_DIR/$name"); exec $run")"
   env "${strip[@]}" tmux new-session -d -s "$name" -x 200 -y 50 -c "$dir" "$run"
   tmux set-option -t "$(at "$name")" @pi_pane 1 >/dev/null
   # Ready when pi has drawn its input box and the footer names the session.
@@ -103,6 +108,11 @@ cmd_start() {
     sleep 1
     if screen "$name" | grep -q "• $name\$\|• $name " && [ -z "$(input_text "$name")" ] && ! busy "$name"; then
       : > "$STATE_DIR/$name.last"
+      if [ -s "$STATE_DIR/$name.state" ]; then
+        : > "$STATE_DIR/$name.signal"
+      else
+        echo "pi-pane: pi did not load pane-signal.ts; wait will watch the screen" >&2
+      fi
       echo "started $name in $dir: tmux attach -t $name"
       return 0
     fi
@@ -120,6 +130,7 @@ cmd_send() {
   # The last non-empty line of the message marks where the reply starts.
   printf '%s' "$msg" | sed -e 's/[[:space:]]*$//' | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-80 > "$STATE_DIR/$name.last"
   turn_line "$name" > "$STATE_DIR/$name.turn"
+  date +%s%3N > "$STATE_DIR/$name.sent"
   # A bracketed paste keeps a multi-line message whole, and nothing in it is
   # read as a key: Enter then submits it.
   printf '%s' "$msg" | tmux load-buffer -b "pi-pane-$name" -
@@ -132,6 +143,23 @@ cmd_wait() {
   local name="$1"; shift; need_session "$name"
   local timeout=600
   [ "${1:-}" = "--timeout" ] && timeout="$2"
+  if [ -f "$STATE_DIR/$name.signal" ] && [ -p "$STATE_DIR/$name.fifo" ]; then
+    # Done when pane-signal.ts has recorded a run ending after the last send.
+    # Open the pipe before checking, so an end between the two still wakes us.
+    local sent st ts line fd end=$((SECONDS + timeout))
+    sent="$(cat "$STATE_DIR/$name.sent" 2>/dev/null || echo 0)"
+    exec {fd}<>"$STATE_DIR/$name.fifo"
+    while :; do
+      if read -r st ts < "$STATE_DIR/$name.state" 2>/dev/null && [ "$st" = done ] && [ "${ts:-0}" -ge "$sent" ]; then
+        exec {fd}<&-; return 0
+      fi
+      [ $((end - SECONDS)) -gt 0 ] || break
+      read -r -t $((end - SECONDS)) -u "$fd" line || true
+    done
+    exec {fd}<&-
+    die "no finished reply after ${timeout}s (still working, or waiting on a question in the pane)"
+  fi
+  # A session started without pane-signal.ts: watch the screen.
   local before; before="$(cat "$STATE_DIR/$name.turn" 2>/dev/null || true)"
   local start=$SECONDS stable=0 prev=""
   while [ $((SECONDS - start)) -lt "$timeout" ]; do

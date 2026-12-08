@@ -77,10 +77,15 @@ $S stop <name>
   `paste-buffer -p`), so multi-line text stays whole and nothing in it is read
   as keys. `Enter` then submits it.
 - **Busy:** pi draws `── <spinner> Working ───` as the rule above its input box.
-- **Done:** no `Working`, and the screen steady for 2 s after the footer's turn
-  timer (`⏱ ...`) changed. pi shows that timer when a turn-timer extension is
-  loaded, such as pi-tacklebox's `turn-timer`. Without one, the signal is the
-  screen steady for 4 s.
+- **Done:** `start` loads `extensions/pane-signal.ts` into pi (`-e`) and sets
+  `PI_PANE_SIGNAL`. When pi finishes a run (its `agent_end` event), the
+  extension writes `done <ms>` to `<name>.state` and a line to the
+  `<name>.fifo` pipe. `wait` opens the pipe, then checks for a `done` newer
+  than the last `send`, then blocks reading the pipe: no polling, and it wakes
+  within milliseconds. A session that did not load the extension (`start`
+  warns) falls back to watching the screen: no `Working`, and the screen
+  steady for 2 s after the footer's turn timer (`⏱ ...`) changed, or for 4 s
+  without a timer.
 - **Read:** from pi's session file, not the screen. When a terminal attaches
   at another size, pi redraws and the tmux scrollback is lost. The file is
   `~/.pi/agent/sessions/-<cwd with / as ->--/*.jsonl`: the newest one whose
