@@ -42,6 +42,10 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
 - **Commit only after you have checked pi's change.** The check is the gate.
   (In a git worktree a commit writes to the main checkout's `.git`, outside
   pi's folder, so a sandbox scoped to that folder refuses it anyway.)
+- **Some commands only the user runs:** Terraform plan and apply, and anything
+  else that needs the user's credentials. pi never runs them, and you don't
+  set it up to (a sandbox that blocks Unix sockets cannot start Terraform's
+  providers anyway). When a task reaches one, pi asks the user (step 6).
 
 ## Steps
 
@@ -58,26 +62,6 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    ```bash
    $S start task-<slug> --dir DIR --tools LIST [--model M] [-- --no-mcp]
    ```
-   Before starting it, set up what pi's sandbox cannot fetch. **Terraform in a
-   fresh git worktree:** `terraform init` downloads every module again
-   (`plugin_cache_dir` caches providers only), and a module pulled over SSH
-   fails in a sandbox that hides `~/.ssh`. Keep a mirror of each such module
-   repository where pi can read it, update it before the task (you have the
-   SSH access), and have pi's commands redirect the module's URL to the mirror
-   with git's `insteadOf`:
-   ```bash
-   MIR=~/.cache/pi-task/mirrors/HOST/OWNER/REPO.git
-   git clone --mirror ssh://git@HOST/OWNER/REPO.git $MIR   # once
-   git -C $MIR remote update                               # before each task
-   ```
-   Give pi this prefix for every `terraform` command, with `$MIR` written out
-   as an absolute path (one numbered key and value per repository):
-   ```bash
-   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$MIR.insteadOf" \
-     GIT_CONFIG_VALUE_0="ssh://git@HOST/OWNER/REPO.git" terraform init ...
-   ```
-   A clean init (`rm -rf .terraform` first) then works whatever any other
-   checkout's `.terraform` holds.
    Tell the user how to watch it (`tmux attach -t task-<slug>`, or `pp
    task-<slug>`) and which tools pi has.
 4. **Send** the task in this shape, filling in every line:
@@ -87,10 +71,14 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    Use only these tools: <LIST>. Change nothing else.
    Done means: <the effect, as you will check it>
    If you cannot do it, or anything is unclear, stop and say why. Do not guess.
-   End your reply with exactly these three lines:
-   RESULT: done | failed | blocked
+   If a step needs a command only the user may run (terraform plan or apply,
+   or anything that needs their credentials), do not run it or work around it:
+   stop and ask the user to run it, with the exact command and its folder.
+   End your reply with exactly these four lines:
+   RESULT: done | failed | blocked | needs-user
    CHANGED: <what you changed, with ids, or "nothing">
    CHECK: <how to confirm it>
+   USER: <the command the user must run, and its folder, or "none">
    ```
    ```bash
    $S send task-<slug> <<'EOF'
@@ -101,7 +89,12 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    timeout, `$S read task-<slug> --all`: pi is usually waiting on a question or
    a confirmation in the pane. Pass it to the user; do not answer for them.
 6. **Read** pi's reply with `$S read task-<slug>` and find the report lines.
-   No `RESULT` line counts as failed.
+   No `RESULT` line counts as failed. On `needs-user`, tell the user now, with
+   the command from `USER:`. They can run it in pi's pane as `!<command>`: a
+   `!` command runs outside pi's sandbox, and pi reads its output and carries
+   on. If they are not around, go on with whatever does not depend on it, and
+   list the command in your final report for them to run. Never run it
+   yourself through pi, and never answer for them.
 7. **Check the effect yourself**, with your own access, whatever `RESULT`
    says. pi's report is a claim, and pi does an instruction as written even
    when it is wrong for the code. If the check fails, send the rework to the
@@ -120,3 +113,5 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
   say that first.
 - What changed, what you checked, and what you saw.
 - The session name, pi's model and the tools it had.
+- Last, every command still waiting on the user (pi's `USER:` lines), each
+  with its folder.
