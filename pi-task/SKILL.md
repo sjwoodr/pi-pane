@@ -67,10 +67,11 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    Use only these tools: <LIST>. Change nothing else.
    Done means: <the effect, as you will check it>
    If you cannot do it, or anything is unclear, stop and say why. Do not guess.
-   End your reply with exactly these three lines:
+   End your reply with exactly these four lines:
    RESULT: done | failed | blocked
    CHANGED: <what you changed, with ids, or "nothing">
    CHECK: <how to confirm it>
+   DOUBTS: <any instruction that looked wrong for the code, done as written anyway, or "none">
    ```
    ```bash
    $S send task-<slug> <<'EOF'
@@ -80,8 +81,9 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
 5. **Wait:** `$S wait task-<slug> --timeout <seconds>` (default 600). On a
    timeout, `$S read task-<slug> --all`: pi is usually waiting on a question or
    a confirmation in the pane. Pass it to the user; do not answer for them.
-6. **Read** pi's reply with `$S read task-<slug>` and find the `RESULT` lines.
-   No `RESULT` line counts as failed.
+6. **Read** pi's reply with `$S read task-<slug>` and find the report lines.
+   No `RESULT` line counts as failed. Check each `DOUBTS` item against the
+   code: an instruction can be clear and still wrong, and pi does it as written.
 7. **Check the effect yourself**, with your own access, whatever `RESULT`
    says. pi's report is a claim.
 8. **Stop** the session (`$S stop task-<slug>`) unless the user wants to keep
@@ -92,4 +94,5 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
 - The outcome from your own check, not pi's `RESULT`. When the two disagree,
   say that first.
 - What changed, what you checked, and what you saw.
+- pi's `DOUBTS`, and what you found for each.
 - The session name, pi's model and the tools it had.
