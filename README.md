@@ -47,6 +47,8 @@ $S stop review
 | `ask <name> [message]` | `send`, `wait` and `read` |
 | `status <name>`, `list`, `stop <name>` | What its names say |
 
+Every command drops a leading `pi-` from `<name>`, so the tmux session's name works too: `start pi-review` starts pane `review` in tmux session `pi-review`, not `pi-pi-review`.
+
 ## pp: list and attach
 
 ```bash

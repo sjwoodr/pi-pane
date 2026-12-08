@@ -15,6 +15,10 @@ from any terminal (`tmux attach -t pi-<name>`) and uses pi normally. Claude
 talks to the same process through tmux, so both see every turn and share one
 session history.
 
+Pass the name as the user gives it. The script drops a leading `pi-`, so
+`pi-review` and `review` both mean the pane `review` (tmux session
+`pi-review`, pi session `review`).
+
 Run every command through the script. In Claude Code, run it with the sandbox
 off: tmux's socket and pi's writes under `~/.pi` are outside it.
 

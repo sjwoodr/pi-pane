@@ -10,6 +10,7 @@
 #   pi-pane status <name> | list | stop <name>
 #
 # The tmux session is "pi-<name>"; attach with: tmux attach -t pi-<name>
+# A leading "pi-" on <name> is dropped, so "pi-foo" and "foo" are one pane.
 # Everything goes through the one pi process, so both of you see every turn.
 #
 # pi-pane — Author: Steve Woodruff (@sjwoodr). MIT License (see LICENSE).
@@ -226,6 +227,11 @@ cmd_status() {
 }
 
 sub="${1:-}"; shift || true
+# Given the tmux session's name, use the pane's: "pi-foo" is pane "foo", not "pi-pi-foo".
+if [ $# -ge 1 ]; then
+  set -- "${1#pi-}" "${@:2}"
+  [ -n "$1" ] || die "no name left once the pi- prefix is dropped"
+fi
 case "$sub" in
   start) [ $# -ge 1 ] || die "usage: pi-pane start <name> [options]"; cmd_start "$@" ;;
   send) [ $# -ge 1 ] || die "usage: pi-pane send <name> [message]"; cmd_send "$@" ;;
@@ -235,5 +241,5 @@ case "$sub" in
   status) [ $# -ge 1 ] || die "usage: pi-pane status <name>"; cmd_status "$1" ;;
   list) tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^pi-' | sed 's/^pi-//' || true ;;
   stop) [ $# -ge 1 ] || die "usage: pi-pane stop <name>"; tmux kill-session -t "$(target "$1")" && rm -f "$STATE_DIR/$1".* && echo "stopped $(target "$1")" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
