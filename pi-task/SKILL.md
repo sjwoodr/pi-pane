@@ -85,9 +85,15 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    No `RESULT` line counts as failed. Check each `DOUBTS` item against the
    code: an instruction can be clear and still wrong, and pi does it as written.
 7. **Check the effect yourself**, with your own access, whatever `RESULT`
-   says. pi's report is a claim.
-8. **Stop** the session (`$S stop task-<slug>`) unless the user wants to keep
-   it. pi's session file keeps the conversation; `pp` prints how to resume it.
+   says. pi's report is a claim. If the check fails, or a `DOUBTS` item needs
+   a change, send the rework to the same session (pi still has the files and
+   its reasoning loaded) and check again.
+8. **Stop** the session (`$S stop task-<slug>`) as soon as your check passes,
+   whether or not a terminal is attached: attached is not the same as watching.
+   Leave it running only when someone is using it (`$S status` says the input
+   box has text, or `$S read --all` shows a message the user typed to pi) or
+   the user asked to keep it, and then tell them the task is done. pi's
+   session file keeps the conversation; `pp` prints how to resume it.
 
 ## Report
 
