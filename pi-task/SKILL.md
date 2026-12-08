@@ -61,14 +61,23 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    Before starting it, set up what pi's sandbox cannot fetch. **Terraform in a
    fresh git worktree:** `terraform init` downloads every module again
    (`plugin_cache_dir` caches providers only), and a module pulled over SSH
-   fails in a sandbox that hides `~/.ssh`. Copy the modules from a checkout of
-   the same root that has already been initialized:
+   fails in a sandbox that hides `~/.ssh`. Keep a mirror of each such module
+   repository where pi can read it, update it before the task (you have the
+   SSH access), and have pi's commands redirect the module's URL to the mirror
+   with git's `insteadOf`:
    ```bash
-   mkdir -p WORKTREE/ROOT/.terraform
-   cp -a CHECKOUT/ROOT/.terraform/modules WORKTREE/ROOT/.terraform/
+   MIR=~/.cache/pi-task/mirrors/HOST/OWNER/REPO.git
+   git clone --mirror ssh://git@HOST/OWNER/REPO.git $MIR   # once
+   git -C $MIR remote update                               # before each task
    ```
-   init then uses the copy. If init still tries to fetch a module (its source's
-   `ref` changed since that checkout's init), stop and tell the user.
+   Give pi this prefix for every `terraform` command, with `$MIR` written out
+   as an absolute path (one numbered key and value per repository):
+   ```bash
+   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$MIR.insteadOf" \
+     GIT_CONFIG_VALUE_0="ssh://git@HOST/OWNER/REPO.git" terraform init ...
+   ```
+   A clean init (`rm -rf .terraform` first) then works whatever any other
+   checkout's `.terraform` holds.
    Tell the user how to watch it (`tmux attach -t task-<slug>`, or `pp
    task-<slug>`) and which tools pi has.
 4. **Send** the task in this shape, filling in every line:
