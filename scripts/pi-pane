@@ -68,6 +68,16 @@ cmd_start() {
   # tmux turns . and : in a session name into _, so the names would part.
   [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "name: letters, digits, _ - only"
   tmux has-session -t "=$name" 2>/dev/null && die "session $name already exists (attach, or stop it first)"
+  # A sandbox such as pi-tacklebox's lets pi's commands write the folder pi
+  # starts in. Started in your home folder or above it, that is every file you
+  # own, the ones that later run outside the sandbox included.
+  local real home
+  real="$(cd "$dir" 2>/dev/null && pwd -P)" || die "no such folder: $dir"
+  home="$(cd "$HOME" && pwd -P)"
+  if [ "$real" = / ] || [ "$real" = "$home" ] || [[ "$home" == "$real"/* ]]; then
+    die "not starting pi in $real, which holds your home folder: pass --dir with a project folder"
+  fi
+  dir="$real"
   local cmd=(pi -n "$name")
   [ -n "$model" ] && cmd+=(--model "$model")
   [ -n "$tools" ] && cmd+=(--tools "$tools")
