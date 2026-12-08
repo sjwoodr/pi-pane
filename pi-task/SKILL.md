@@ -58,6 +58,17 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    ```bash
    $S start task-<slug> --dir DIR --tools LIST [--model M] [-- --no-mcp]
    ```
+   Before starting it, set up what pi's sandbox cannot fetch. **Terraform in a
+   fresh git worktree:** `terraform init` downloads every module again
+   (`plugin_cache_dir` caches providers only), and a module pulled over SSH
+   fails in a sandbox that hides `~/.ssh`. Copy the modules from a checkout of
+   the same root that has already been initialized:
+   ```bash
+   mkdir -p WORKTREE/ROOT/.terraform
+   cp -a CHECKOUT/ROOT/.terraform/modules WORKTREE/ROOT/.terraform/
+   ```
+   init then uses the copy. If init still tries to fetch a module (its source's
+   `ref` changed since that checkout's init), stop and tell the user.
    Tell the user how to watch it (`tmux attach -t task-<slug>`, or `pp
    task-<slug>`) and which tools pi has.
 4. **Send** the task in this shape, filling in every line:
