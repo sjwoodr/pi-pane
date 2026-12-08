@@ -44,8 +44,11 @@ $S stop <name>
 - **Never type over the user.** `send` refuses while pi is working or while the
   input box has text in it (the user is typing). Wait or ask; never clear their text.
 - **Read-only tools by default** for reviews and questions:
-  `--tools read,grep,find,ls`. Give pi write or shell tools only when the user
-  asks for that.
+  `--tools read,grep,find,ls -- --no-mcp`. `--tools` keeps every MCP tool
+  unless an entry starts with `mcp__`, so without `--no-mcp` pi can still
+  write through an MCP server. Give pi write, shell or MCP tools only when the
+  user asks for that.
+- **To hand pi a task** and check that it was done, use the pi-task skill.
 - **`--login` only when pi needs the user's profile** (an API token for its
   bash tool, say): it starts pi from a login shell, so pi sees everything the
   profile exports. Pair it with a local model unless the user says otherwise,

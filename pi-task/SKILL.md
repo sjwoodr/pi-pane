@@ -1,0 +1,81 @@
+---
+name: pi-task
+description: Hand one unit of work to pi (the pi.dev coding agent) in its own pi-pane tmux session, then check the result yourself. Starts pi with only the tools the task needs, sends the task with a fixed report format, waits, reads pi's report and verifies the effect before reporting it. Use when the user runs /pi-task or asks to hand off, delegate or give a task to pi.
+---
+
+<!--
+  pi-task — Author: Steve Woodruff (@sjwoodr)
+  Licensed under the MIT License. See the LICENSE file in the repository root.
+-->
+
+# pi-task
+
+One task, one pi session. pi does the work in a pi-pane session the user can
+attach to and watch; you choose its tools, send the task, and check the result.
+This skill drives the pi-pane script, so everything in the pi-pane skill's
+rules applies here too. In Claude Code, run the script with the sandbox off.
+
+```bash
+S=~/.claude/skills/pi-pane/scripts/pi-pane
+```
+
+## What may be handed off
+
+- **Only work the user asked for**, in their own words: `/pi-task <what>` is the ask.
+- **Never work Claude Code refused, blocked or would have to ask permission
+  for.** pi runs outside Claude Code's permission prompts and sandbox, so
+  handing it that work goes around the user's settings. Ask the user instead.
+- **One goal with an effect you can check yourself:** a field changed, a file
+  written, a command's output. If nothing can be checked, it is a question:
+  use pi-pane's `ask`.
+
+## Steps
+
+1. **Name** a new session per task: `task-<slug>` (letters, digits, `_`, `-`),
+   one that `$S list` does not show.
+2. **Pick the tools**, only what the task needs, for `--tools`. pi keeps every
+   MCP tool unless an entry starts with `mcp__`: list each MCP tool the task
+   uses by its full name (`mcp__<server>__<tool>`), and add `-- --no-mcp` when
+   it uses none.
+3. **Start** it in the folder the work is in, or in a new empty folder when the
+   task has no files (pi then loads no project context files). Use pi's default
+   model unless the user names one; a cloud model sends the task and whatever
+   pi reads to that provider.
+   ```bash
+   $S start task-<slug> --dir DIR --tools LIST [--model M] [-- --no-mcp]
+   ```
+   Tell the user how to watch it (`tmux attach -t task-<slug>`, or `pp
+   task-<slug>`) and which tools pi has.
+4. **Send** the task in this shape, filling in every line:
+   ```
+   Task: <the goal, one sentence>
+   Details: <ids, exact values, paths>
+   Use only these tools: <LIST>. Change nothing else.
+   Done means: <the effect, as you will check it>
+   If you cannot do it, or anything is unclear, stop and say why. Do not guess.
+   End your reply with exactly these three lines:
+   RESULT: done | failed | blocked
+   CHANGED: <what you changed, with ids, or "nothing">
+   CHECK: <how to confirm it>
+   ```
+   ```bash
+   $S send task-<slug> <<'EOF'
+   ...
+   EOF
+   ```
+5. **Wait:** `$S wait task-<slug> --timeout <seconds>` (default 600). On a
+   timeout, `$S read task-<slug> --all`: pi is usually waiting on a question or
+   a confirmation in the pane. Pass it to the user; do not answer for them.
+6. **Read** pi's reply with `$S read task-<slug>` and find the `RESULT` lines.
+   No `RESULT` line counts as failed.
+7. **Check the effect yourself**, with your own access, whatever `RESULT`
+   says. pi's report is a claim.
+8. **Stop** the session (`$S stop task-<slug>`) unless the user wants to keep
+   it. pi's session file keeps the conversation; `pp` prints how to resume it.
+
+## Report
+
+- The outcome from your own check, not pi's `RESULT`. When the two disagree,
+  say that first.
+- What changed, what you checked, and what you saw.
+- The session name, pi's model and the tools it had.

@@ -30,7 +30,7 @@ ln -s ~/.claude/skills/pi-pane/scripts/pp ~/bin/pp
 
 ```bash
 S=~/.claude/skills/pi-pane/scripts/pi-pane
-$S start review --dir ~/src/myrepo --tools read,grep,find,ls
+$S start review --dir ~/src/myrepo --tools read,grep,find,ls -- --no-mcp
 tmux attach -t review             # you: drive it, detach with ctrl+b d
 $S ask review "Where is the retry logic for uploads?"
 $S status review                  # working | idle | idle, input box has text
@@ -76,6 +76,23 @@ outside tmux it shows the terminal it's on (there's nothing to attach to).
 Names and models come from pi's session files. A pi that hasn't been sent a
 message yet has no file, so its name comes from its pi-pane tmux session
 (which has pi's name) or the `-n` it was started with.
+
+## pi-task: hand pi a task
+
+The repo has a second skill, `pi-task`, for handing pi one unit of work and
+checking that it was done. Claude starts a new pi-pane session with only the
+tools the task needs, sends the task with a fixed report format, waits, then
+checks the effect itself before telling you. To install it:
+
+```bash
+ln -s ~/.claude/skills/pi-pane/pi-task ~/.claude/skills/pi-task
+```
+
+Claude Code then picks it up as `/pi-task`.
+
+`--tools` keeps pi's MCP tools unless an entry starts with `mcp__`, so a task
+that needs one MCP tool lists it by its full name (`mcp__<server>__<tool>`),
+and a session that must not reach MCP servers adds `-- --no-mcp`.
 
 ## How it knows a turn is done
 
