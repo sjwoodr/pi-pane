@@ -31,7 +31,7 @@ ln -s ~/.claude/skills/pi-pane/scripts/pp ~/bin/pp
 ```bash
 S=~/.claude/skills/pi-pane/scripts/pi-pane
 $S start review --dir ~/src/myrepo --tools read,grep,find,ls
-tmux attach -t pi-review          # you: drive it, detach with ctrl+b d
+tmux attach -t review             # you: drive it, detach with ctrl+b d
 $S ask review "Where is the retry logic for uploads?"
 $S status review                  # working | idle | idle, input box has text
 $S read review --all              # the whole conversation
@@ -40,14 +40,14 @@ $S stop review
 
 | Command | What it does |
 |---|---|
-| `start <name> [--model M] [--dir D] [--tools LIST] [--login] [-- pi args]` | Starts `pi -n <name>` in tmux session `pi-<name>` and waits until it's ready. `--login` starts pi from a login shell, so it and its bash tool get what your profile sets (API tokens, say) when the tmux server's environment doesn't have it |
+| `start <name> [--model M] [--dir D] [--tools LIST] [--login] [-- pi args]` | Starts `pi -n <name>` in a tmux session also named `<name>` and waits until it's ready. `--login` starts pi from a login shell, so it and its bash tool get what your profile sets (API tokens, say) when the tmux server's environment doesn't have it |
 | `send <name> [message]` | Sends a message (argument or stdin, multi-line fine) as a bracketed paste, then Enter. Refuses while pi is working or someone is typing in its input box |
 | `wait <name> [--timeout S]` | Waits for the turn to finish (default 600 s) |
 | `read <name> [--all\|--screen]` | Prints pi's turn after the last message sent (tool calls, output, answer), the whole conversation, or the raw pane. Reads pi's session file, so a resized pane doesn't matter |
 | `ask <name> [message]` | `send`, `wait` and `read` |
 | `status <name>`, `list`, `stop <name>` | What its names say |
 
-Every command drops a leading `pi-` from `<name>`, so the tmux session's name works too: `start pi-review` starts pane `review` in tmux session `pi-review`, not `pi-pi-review`.
+The name is used as given, for both the tmux session and pi (letters, digits, `_` and `-`). `start` marks the tmux session as pi-pane's (the tmux option `@pi_pane`), and the other commands refuse any session without that mark, so `stop` can't end one of your other tmux sessions.
 
 ## pp: list and attach
 
@@ -74,8 +74,8 @@ Stopping is careful:
 It finds pi by process, so it also lists pi started outside pi-pane. For a pi
 outside tmux it shows the terminal it's on (there's nothing to attach to).
 Names and models come from pi's session files. A pi that hasn't been sent a
-message yet has no file, so its name comes from its `pi-<name>` tmux session
-or the `-n` it was started with.
+message yet has no file, so its name comes from its pi-pane tmux session
+(which has pi's name) or the `-n` it was started with.
 
 ## How it knows a turn is done
 

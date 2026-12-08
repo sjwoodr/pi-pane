@@ -9,8 +9,8 @@
 #   pi-pane ask   <name> [message]         send, wait, read
 #   pi-pane status <name> | list | stop <name>
 #
-# The tmux session is "pi-<name>"; attach with: tmux attach -t pi-<name>
-# A leading "pi-" on <name> is dropped, so "pi-foo" and "foo" are one pane.
+# The tmux session and pi both get <name> as given: tmux attach -t <name>
+# Only sessions pi-pane started are touched; any other tmux session is not.
 # Everything goes through the one pi process, so both of you see every turn.
 #
 # pi-pane — Author: Steve Woodruff (@sjwoodr). MIT License (see LICENSE).
@@ -20,13 +20,21 @@ STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/pi-pane"
 mkdir -p "$STATE_DIR"
 
 die() { echo "pi-pane: $*" >&2; exit 1; }
-target() { echo "pi-$1"; }
-need_session() { tmux has-session -t "$(target "$1")" 2>/dev/null || die "no session $(target "$1") (start it first)"; }
+# A pane's tmux session and its pi share the name it was started with. The "="
+# makes tmux take that session's name exactly, never a prefix or a window name.
+at() { echo "=$1:"; }
+# start marks its sessions with @pi_pane, and pi-pane acts on no others: the
+# name is the tmux session's own, so it could be any session of the user's.
+ours() { [ -n "$(tmux show-options -t "$(at "$1")" -qv @pi_pane 2>/dev/null || true)" ]; }
+need_session() {
+  tmux has-session -t "=$1" 2>/dev/null || die "no session $1 (start it first)"
+  ours "$1" || die "tmux session $1 was not started by pi-pane; leaving it alone"
+}
 
 # The visible screen, wrapped lines joined, trailing spaces trimmed.
-screen() { tmux capture-pane -p -J -t "$(target "$1")" | sed -e 's/[[:space:]]*$//'; }
+screen() { tmux capture-pane -p -J -t "$(at "$1")" | sed -e 's/[[:space:]]*$//'; }
 # The whole scrollback plus the screen, the same way.
-history() { tmux capture-pane -p -J -S - -t "$(target "$1")" | sed -e 's/[[:space:]]*$//'; }
+history() { tmux capture-pane -p -J -S - -t "$(at "$1")" | sed -e 's/[[:space:]]*$//'; }
 
 # A rule is a line of box-drawing dashes, possibly with the spinner and
 # "Working" in it. The input box is the text between the last two rules.
@@ -57,8 +65,9 @@ cmd_start() {
       *) die "unknown option $1" ;;
     esac
   done
-  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "name: letters, digits, . _ - only"
-  tmux has-session -t "$(target "$name")" 2>/dev/null && die "session $(target "$name") already exists (attach, or stop it first)"
+  # tmux turns . and : in a session name into _, so the names would part.
+  [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "name: letters, digits, _ - only"
+  tmux has-session -t "=$name" 2>/dev/null && die "session $name already exists (attach, or stop it first)"
   local cmd=(pi -n "$name")
   [ -n "$model" ] && cmd+=(--model "$model")
   [ -n "$tools" ] && cmd+=(--tools "$tools")
@@ -77,17 +86,18 @@ cmd_start() {
   # exec keeps pi as the pane's process.
   local flag=-c; [ "$login" = 1 ] && flag=-lc
   run="bash $flag $(printf '%q' "${clean}exec $run")"
-  env "${strip[@]}" tmux new-session -d -s "$(target "$name")" -x 200 -y 50 -c "$dir" "$run"
+  env "${strip[@]}" tmux new-session -d -s "$name" -x 200 -y 50 -c "$dir" "$run"
+  tmux set-option -t "$(at "$name")" @pi_pane 1 >/dev/null
   # Ready when pi has drawn its input box and the footer names the session.
   for _ in $(seq 1 60); do
     sleep 1
     if screen "$name" | grep -q "• $name\$\|• $name " && [ -z "$(input_text "$name")" ] && ! busy "$name"; then
       : > "$STATE_DIR/$name.last"
-      echo "started $(target "$name") in $dir: tmux attach -t $(target "$name")"
+      echo "started $name in $dir: tmux attach -t $name"
       return 0
     fi
   done
-  die "pi did not come up in 60 s; look with: tmux attach -t $(target "$name")"
+  die "pi did not come up in 60 s; look with: tmux attach -t $name"
 }
 
 cmd_send() {
@@ -103,9 +113,9 @@ cmd_send() {
   # A bracketed paste keeps a multi-line message whole, and nothing in it is
   # read as a key: Enter then submits it.
   printf '%s' "$msg" | tmux load-buffer -b "pi-pane-$name" -
-  tmux paste-buffer -p -d -b "pi-pane-$name" -t "$(target "$name")"
+  tmux paste-buffer -p -d -b "pi-pane-$name" -t "$(at "$name")"
   sleep 0.3
-  tmux send-keys -t "$(target "$name")" Enter
+  tmux send-keys -t "$(at "$name")" Enter
 }
 
 cmd_wait() {
@@ -136,8 +146,8 @@ cmd_wait() {
 # (pi-pane always starts pi with -n <name>). pi writes it at the first message.
 session_file() {
   local name="$1" pid cwd dir
-  pid="$(tmux display -p -t "$(target "$name")" '#{pane_pid}')"
-  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || tmux display -p -t "$(target "$name")" '#{pane_current_path}')"
+  pid="$(tmux display -p -t "$(at "$name")" '#{pane_pid}')"
+  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || tmux display -p -t "$(at "$name")" '#{pane_current_path}')"
   dir="$HOME/.pi/agent/sessions/-${cwd//\//-}--"
   [ -d "$dir" ] || return 1
   local f
@@ -227,11 +237,6 @@ cmd_status() {
 }
 
 sub="${1:-}"; shift || true
-# Given the tmux session's name, use the pane's: "pi-foo" is pane "foo", not "pi-pi-foo".
-if [ $# -ge 1 ]; then
-  set -- "${1#pi-}" "${@:2}"
-  [ -n "$1" ] || die "no name left once the pi- prefix is dropped"
-fi
 case "$sub" in
   start) [ $# -ge 1 ] || die "usage: pi-pane start <name> [options]"; cmd_start "$@" ;;
   send) [ $# -ge 1 ] || die "usage: pi-pane send <name> [message]"; cmd_send "$@" ;;
@@ -239,7 +244,7 @@ case "$sub" in
   read) [ $# -ge 1 ] || die "usage: pi-pane read <name> [--all|--screen]"; cmd_read "$@" ;;
   ask) [ $# -ge 1 ] || die "usage: pi-pane ask <name> [message]"; n="$1"; shift; cmd_send "$n" "$@"; cmd_wait "$n"; cmd_read "$n" ;;
   status) [ $# -ge 1 ] || die "usage: pi-pane status <name>"; cmd_status "$1" ;;
-  list) tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^pi-' | sed 's/^pi-//' || true ;;
-  stop) [ $# -ge 1 ] || die "usage: pi-pane stop <name>"; tmux kill-session -t "$(target "$1")" && rm -f "$STATE_DIR/$1".* && echo "stopped $(target "$1")" ;;
+  list) tmux list-sessions -F '#{?@pi_pane,#{session_name},}' 2>/dev/null | grep -v '^$' || true ;;
+  stop) [ $# -ge 1 ] || die "usage: pi-pane stop <name>"; need_session "$1"; tmux kill-session -t "=$1" && rm -f "$STATE_DIR/$1".* && echo "stopped $1" ;;
   *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

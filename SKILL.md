@@ -10,14 +10,13 @@ description: Run an interactive pi (pi.dev coding agent) session in a named tmux
 
 # pi-pane
 
-One pi process in a tmux session named `pi-<name>`. The user attaches to it
-from any terminal (`tmux attach -t pi-<name>`) and uses pi normally. Claude
+One pi process in a tmux session named `<name>`. The user attaches to it
+from any terminal (`tmux attach -t <name>`) and uses pi normally. Claude
 talks to the same process through tmux, so both see every turn and share one
 session history.
 
-Pass the name as the user gives it. The script drops a leading `pi-`, so
-`pi-review` and `review` both mean the pane `review` (tmux session
-`pi-review`, pi session `review`).
+Pass the name exactly as the user gives it: it becomes both the tmux session's
+name and pi's (`-n`). The script refuses tmux sessions it didn't start.
 
 Run every command through the script. In Claude Code, run it with the sandbox
 off: tmux's socket and pi's writes under `~/.pi` are outside it.
@@ -40,7 +39,7 @@ $S stop <name>
   own settings name (`~/.pi/agent/settings.json`) unless you pass `--model`;
   pass the one the user names. A cloud model sends whatever pi reads to that
   provider.
-- **Tell the user how to attach** after `start`: `tmux attach -t pi-<name>`.
+- **Tell the user how to attach** after `start`: `tmux attach -t <name>`.
   Detaching (`ctrl+b d`) leaves pi running.
 - **Never type over the user.** `send` refuses while pi is working or while the
   input box has text in it (the user is typing). Wait or ask; never clear their text.
@@ -65,7 +64,9 @@ $S stop <name>
 
 ## How it works (for fixing it)
 
-- **Start:** `tmux new-session -d -s pi-<name> -x 200 -y 50 -c DIR 'pi -n <name> ...'`.
+- **Start:** `tmux new-session -d -s <name> -x 200 -y 50 -c DIR 'pi -n <name> ...'`,
+  then the session option `@pi_pane` marks it as pi-pane's. Every other command
+  checks the mark and targets `=<name>:`, so tmux matches the name exactly.
   Ready once the footer shows the session name and the input box is empty.
   With `--login` the command is `bash -lc 'exec pi ...'`: pi stays the pane's
   process, with the profile's environment.

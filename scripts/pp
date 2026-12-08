@@ -5,7 +5,7 @@
                      or a numbered list); pick one in tmux to attach to it
   pp ls | -l         list them and exit
   pp <name|N>        attach straight to one: its pi name, its tmux session
-                     (pi-<name>), or its number from `pp ls`
+                     or pane, or its number from `pp ls`
   pp kill <name|N> [-f]
                      stop one, after asking; -f skips the question and stops
                      one that is mid-turn too. In the menu: ctrl-x (fzf) or
@@ -15,8 +15,8 @@
 Set PP_NO_FZF=1 for the numbered list even when fzf is installed.
 
 A pi running outside tmux is listed with its terminal, but can't be attached
-to from here. Sessions started with the pi-pane skill are tmux sessions
-named pi-<name>.
+to from here. Sessions started with the pi-pane skill are tmux sessions with
+the pi's own name, marked with the tmux option @pi_pane.
 
 Stopping a pi sends it SIGTERM (SIGKILL if it hasn't exited after 5 s). A
 pi-pane session's tmux session ends with it; a pi in a pane of some other
@@ -85,12 +85,13 @@ def tty(pid):
 
 
 def tmux_panes():
-    """pane pid -> (session, target) for every tmux pane."""
+    """pane pid -> (session, target, whether pi-pane started the session) for
+    every tmux pane."""
     panes = {}
-    fmt = "#{pane_pid}\t#{session_name}\t#{session_name}:#{window_index}.#{pane_index}"
+    fmt = "#{pane_pid}\t#{session_name}\t#{session_name}:#{window_index}.#{pane_index}\t#{@pi_pane}"
     for line in sh("tmux", "list-panes", "-a", "-F", fmt).splitlines():
-        p, sess, target = line.split("\t")
-        panes[int(p)] = (sess, target)
+        p, sess, target, mark = line.split("\t")
+        panes[int(p)] = (sess, target, mark != "")
     return panes
 
 
@@ -182,11 +183,11 @@ def collect():
         except OSError:
             continue
         p = {"pid": pid, "cwd": cwd, "started": start_time(pid), "name": "", "model": "",
-             "active": 0.0, "session": "", "target": "", "tty": tty(pid)}
+             "active": 0.0, "session": "", "target": "", "pi_pane": False, "tty": tty(pid)}
         a = pid
         for _ in range(20):
             if a in panes:
-                p["session"], p["target"] = panes[a]
+                p["session"], p["target"], p["pi_pane"] = panes[a]
                 break
             a = ppid(a)
             if a <= 1:
@@ -196,12 +197,12 @@ def collect():
     default = default_model()
     for p in procs:
         # pi writes its session file at the first message, so a fresh one has
-        # none yet: take the name from pi-pane's tmux session (pi-<name>), or
-        # from `-n NAME` on the command that started it (pi itself overwrites
-        # its own command line).
+        # none yet: take the name from pi-pane's tmux session, which has pi's
+        # name, or from `-n NAME` on the command that started it (pi itself
+        # overwrites its own command line).
         if not p["name"]:
-            if p["session"].startswith("pi-"):
-                p["name"] = p["session"][3:]
+            if p["pi_pane"]:
+                p["name"] = p["session"]
             else:
                 p["name"] = name_from_parent(p["pid"])
         if not p["model"] and default:
@@ -294,13 +295,13 @@ def kill(p, force=False):
     # A pi-pane session is pi alone: it ends when pi does, unless tmux keeps
     # dead panes around (remain-on-exit).
     sess = p["session"]
-    if sess.startswith("pi-"):
+    if p["pi_pane"]:
         if subprocess.run(["tmux", "has-session", "-t", sess], capture_output=True).returncode == 0:
             panes = sh("tmux", "list-panes", "-t", sess, "-F", "#{pane_dead}").split()
             if panes and all(x == "1" for x in panes):
                 sh("tmux", "kill-session", "-t", sess)
         state = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "pi-pane"
-        for f in state.glob(sess[3:] + ".*"):
+        for f in state.glob(sess + ".*"):
             f.unlink(missing_ok=True)
     print(f"stopped {label}" + ("" if alive(p["pid"]) is False else " (still running?)"))
     if p.get("file"):
@@ -369,7 +370,7 @@ def find(procs, key):
     if key.isdigit() and 1 <= int(key) <= len(procs):
         return procs[int(key) - 1]
     for p in procs:
-        if key in (p["name"], p["session"], p["target"]) or ("pi-" + key) == p["session"]:
+        if key in (p["name"], p["session"], p["target"]):
             return p
     return None
 
