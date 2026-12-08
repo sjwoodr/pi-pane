@@ -29,6 +29,20 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
   written, a command's output. If nothing can be checked, it is a question:
   use pi-pane's `ask`.
 
+## Who does what
+
+- **pi does the work** inside the folder it starts in, with the tools the task
+  needs. For work on a git branch, start it in that branch's worktree, not a
+  parent folder that holds other work: a sandbox scoped to pi's folder then
+  keeps its commands there.
+- **You keep every step that touches shared state, credentials or other
+  people**, before and after pi's part: creating the branch or worktree,
+  ticket status, commits, pushes, pull requests and messages. pi runs outside
+  the user's permission prompts and rules; you don't.
+- **Commit only after you have checked pi's change.** The check is the gate.
+  (In a git worktree a commit writes to the main checkout's `.git`, outside
+  pi's folder, so a sandbox scoped to that folder refuses it anyway.)
+
 ## Steps
 
 1. **Name** a new session per task: `task-<slug>` (letters, digits, `_`, `-`),
