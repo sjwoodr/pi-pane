@@ -99,7 +99,10 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    yourself through pi, and never answer for them.
 7. **Check the effect yourself**, with your own access, whatever `RESULT`
    says. pi's report is a claim, and pi does an instruction as written even
-   when it is wrong for the code. If the check fails, send the rework to the
+   when it is wrong for the code. So is a report that pi ran something (a
+   test, a check, a build): find the command and its output in pi's session
+   (`$S read task-<slug> --all` lists its tool calls) before you believe it.
+   pi has reported runs it never made. If the check fails, send the rework to the
    same session (pi still has the files and its reasoning loaded) and check
    again.
 8. **Stop** the session (`$S stop task-<slug>`) as soon as your check passes,
