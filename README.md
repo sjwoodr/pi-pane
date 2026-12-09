@@ -92,7 +92,9 @@ Claude Code then picks it up as `/pi-task`.
 
 `--tools` keeps pi's MCP tools unless an entry starts with `mcp__`, so a task
 that needs one MCP tool lists it by its full name (`mcp__<server>__<tool>`),
-and a session that must not reach MCP servers adds `-- --no-mcp`.
+and a session that must not reach MCP servers adds `-- --no-mcp`. pi-task also
+picks pi's thinking level per task: `-- --thinking medium` for design work,
+`low` for mechanical edits.
 
 ## How it knows a turn is done
 

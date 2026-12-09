@@ -58,9 +58,14 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
 3. **Start** it in the folder the work is in, or in a new empty folder when the
    task has no files (pi then loads no project context files). Use pi's default
    model unless the user names one; a cloud model sends the task and whatever
-   pi reads to that provider.
+   pi reads to that provider. Pick the thinking level for the task: `medium`
+   when it needs design (new logic, several files, tests, a workflow or
+   infrastructure change), `low` for a mechanical edit (rewording, a rename, a
+   one-line fix). On a local model medium costs only time. When a thinking cap
+   is set (pi-tacklebox's think-budget), pi's footer reports each turn it cut
+   (`think cap: N cut`): cuts on a design task mean the level is too low.
    ```bash
-   $S start task-<slug> --dir DIR --tools LIST [--model M] [-- --no-mcp]
+   $S start task-<slug> --dir DIR --tools LIST [--model M] -- --thinking medium [--no-mcp]
    ```
    Tell the user how to watch it (`tmux attach -t task-<slug>`, or `pp
    task-<slug>`) and which tools pi has.
