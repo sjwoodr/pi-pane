@@ -29,6 +29,7 @@ $S send <name> "prompt"             # or: ... | $S send <name>   (stdin, multi-l
 $S wait <name> [--timeout 600]
 $S read <name> [--all|--screen]     # reply to the last send; --all = whole conversation; --screen = raw pane
 $S status <name>                    # working | idle | idle, input box has text
+$S clear <name>                     # empty the input box: one ctrl+c, only when it has text
 $S list
 $S stop <name>
 ```
@@ -43,6 +44,11 @@ $S stop <name>
   Detaching (`ctrl+b d`) leaves pi running.
 - **Never type over the user.** `send` refuses while pi is working or while the
   input box has text in it (the user is typing). Wait or ask; never clear their text.
+  `clear` is only for text you put there yourself: pi's Up key in an empty box
+  recalls the last message sent, so a stray key can bring back your own prompt.
+  Read the box first (`read --screen`); clear it only when it is a copy of a
+  message you sent, and say that you did. pi quits on a second ctrl+c, so
+  `clear` sends exactly one, and only when the box has text.
 - **Read-only tools by default** for reviews and questions:
   `--tools read,grep,find,ls -- --no-mcp`. `--tools` keeps every MCP tool
   unless an entry starts with `mcp__`, so without `--no-mcp` pi can still

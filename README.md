@@ -45,6 +45,7 @@ $S stop review
 | `wait <name> [--timeout S]` | Waits for the turn to finish (default 600 s) |
 | `read <name> [--all\|--screen]` | Prints pi's turn after the last message sent (tool calls, output, answer), the whole conversation, or the raw pane. Reads pi's session file, so a resized pane doesn't matter |
 | `ask <name> [message]` | `send`, `wait` and `read` |
+| `clear <name>` | Empties the input box with one ctrl+c, only when pi is idle and the box has text (a second ctrl+c would quit pi), and prints what it cleared. For a copy of your own last message that pi's Up key recalled, never for someone's typing |
 | `status <name>`, `list`, `stop <name>` | What its names say |
 
 The name is used as given, for both the tmux session and pi (letters, digits, `_` and `-`). `start` marks the tmux session as pi-pane's (the tmux option `@pi_pane`), and the other commands refuse any session without that mark, so `stop` can't end one of your other tmux sessions.

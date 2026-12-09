@@ -90,6 +90,11 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    ...
    EOF
    ```
+   If `send` refuses because the input box has text, read it
+   (`$S read task-<slug> --screen`). A copy of a message you sent (pi's Up key
+   recalls the last one into an empty box) you may clear: `$S clear
+   task-<slug>`, send again, and say so in your report. Anything else is the
+   user's: leave it and tell them.
 5. **Wait:** `$S wait task-<slug> --timeout <seconds>` (default 600), in the
    background (Claude Code: `run_in_background`), so the user can talk to you
    while pi works and you are told when it finishes. It blocks on pi-pane's

@@ -7,6 +7,7 @@
 #   pi-pane wait  <name> [--timeout SECS]  until the reply to the last send is done
 #   pi-pane read  <name> [--all|--screen]  the reply to the last send (--all: whole conversation)
 #   pi-pane ask   <name> [message]         send, wait, read
+#   pi-pane clear <name>                  empty the input box (one ctrl+c, only when it has text)
 #   pi-pane status <name> | list | stop <name>
 #
 # The tmux session and pi both get <name> as given: tmux attach -t <name>
@@ -137,6 +138,27 @@ cmd_send() {
   tmux paste-buffer -p -d -b "pi-pane-$name" -t "$(at "$name")"
   sleep 0.3
   tmux send-keys -t "$(at "$name")" Enter
+}
+
+# Empties the input box with pi's clear key, ctrl+c: the first press clears the
+# box and a second one quits pi, so this sends exactly one, only when pi is idle
+# and the box has text, then checks that it emptied.
+# It prints what it cleared. For text you put there yourself (pi's Up key
+# recalls the last message sent), never for the user's typing.
+cmd_clear() {
+  local name="$1"; need_session "$name"
+  busy "$name" && die "pi is working on a turn; not clearing"
+  local text; text="$(input_text "$name")"
+  [ -n "$text" ] || { echo "the input box is already empty"; return 0; }
+  tmux send-keys -t "$(at "$name")" C-c
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.2
+    if [ -z "$(input_text "$name")" ]; then
+      printf 'cleared:\n%s\n' "$text"
+      return 0
+    fi
+  done
+  die "the input box still has text after one ctrl+c; look with: tmux attach -t $name"
 }
 
 cmd_wait() {
@@ -281,8 +303,9 @@ case "$sub" in
   wait) [ $# -ge 1 ] || die "usage: pi-pane wait <name> [--timeout S]"; cmd_wait "$@" ;;
   read) [ $# -ge 1 ] || die "usage: pi-pane read <name> [--all|--screen]"; cmd_read "$@" ;;
   ask) [ $# -ge 1 ] || die "usage: pi-pane ask <name> [message]"; n="$1"; shift; cmd_send "$n" "$@"; cmd_wait "$n"; cmd_read "$n" ;;
+  clear) [ $# -ge 1 ] || die "usage: pi-pane clear <name>"; cmd_clear "$1" ;;
   status) [ $# -ge 1 ] || die "usage: pi-pane status <name>"; cmd_status "$1" ;;
   list) tmux list-sessions -F '#{?@pi_pane,#{session_name},}' 2>/dev/null | grep -v '^$' || true ;;
   stop) [ $# -ge 1 ] || die "usage: pi-pane stop <name>"; need_session "$1"; tmux kill-session -t "=$1" && rm -f "$STATE_DIR/$1".* && echo "stopped $1" ;;
-  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
