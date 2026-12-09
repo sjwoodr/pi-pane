@@ -47,6 +47,26 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
   set it up to (a sandbox that blocks Unix sockets cannot start Terraform's
   providers anyway). When a task reaches one, pi asks the user (step 6).
 
+## First: check your own context
+
+Each of your turns re-reads your whole context. In a long session, a turn that
+only reads pi's report costs as much as one that writes the code, and the
+handoff saves little. When the task arrives and your context is large (about
+150K tokens or more; if you can't tell, a long session with many tool results
+counts), ask the user before step 1 with a question card (Claude Code:
+`AskUserQuestion`). Say roughly how large the context is, and offer:
+
+- **Compact first,** when the task continues work from this session: the
+  summary keeps its decisions. Suggest a focus, such as
+  `/compact keep <the task's state>`.
+- **Clear first,** when the task is new work: the user runs `/clear`, then
+  repeats the request. Before you offer this, save anything this session
+  still has to follow up on (to memory, if you have it), so it survives.
+- **Go ahead as is.**
+
+Mark the option that fits as recommended. You cannot run `/compact` or
+`/clear` yourself: on either answer, stop and let the user run it.
+
 ## Steps
 
 1. **Name** a new session per task: `task-<slug>` (letters, digits, `_`, `-`),

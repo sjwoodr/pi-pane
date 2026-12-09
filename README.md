@@ -97,6 +97,11 @@ and a session that must not reach MCP servers adds `-- --no-mcp`. pi-task also
 picks pi's thinking level per task: `-- --thinking medium` for design work,
 `low` for mechanical edits.
 
+pi saves Claude tokens only when Claude's own turns are cheap: each one
+re-reads Claude's whole context, so checking pi's work from a long session can
+cost as much as doing the work. When Claude's context is large as a task
+arrives, it asks first whether to `/compact`, `/clear` or go ahead.
+
 ## How it knows a turn is done
 
 `start` loads a small extension of pi-pane's own, `extensions/pane-signal.ts`.
