@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# pi-task-stats — Author: Steve Woodruff (@sjwoodr)
+# Licensed under the MIT License. See the LICENSE file in the repository root.
+"""pi-task-stats: summarize the pi-task-run log.
+
+  pi-task-stats            a dashboard on a terminal (78 columns at most)
+  pi-task-stats KEY ...    only these tickets
+  pi-task-stats --json     the joined records, for your own analysis
+  pi-task-stats --plain    plain text on a terminal too (a pipe gets it anyway)
+
+Reads the run log (PI_TASK_LOG, default $XDG_DATA_HOME/pi-task/runs.jsonl or
+~/.local/share/pi-task/runs.jsonl). pi's numbers come from the log. Claude's
+come from the transcripts of the sessions the groom and verify records name
+(~/.claude*/projects/*/<session>.jsonl, subagents included), counted only from
+the /pi-groom or /pi-verify invocation for that ticket to the first prompt
+typed after the logged event: the rest of the session was other work.
+"""
+import argparse, datetime, glob, json, os, re, shutil, statistics, sys
+
+
+def log_path():
+    if os.environ.get("PI_TASK_LOG"):
+        return os.path.expanduser(os.environ["PI_TASK_LOG"])
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(data, "pi-task", "runs.jsonl")
+
+
+def ts(s):
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
+def transcript(session):
+    hits = glob.glob(os.path.expanduser(f"~/.claude*/projects/*/{session}.jsonl"))
+    return hits[0] if hits else None
+
+
+def lines(path):
+    with open(path) as f:
+        for line in f:
+            try:
+                yield json.loads(line)
+            except ValueError:
+                pass
+
+
+def typed_prompt(d):
+    """A prompt the person typed, not a tool result or an injected note."""
+    if d.get("type") != "user" or d.get("isMeta") or d.get("isSidechain"):
+        return False
+    c = d.get("message", {}).get("content")
+    if isinstance(c, list):
+        return any(p.get("type") == "text" for p in c) and not any(p.get("type") == "tool_result" for p in c)
+    return isinstance(c, str)
+
+
+def claude_usage(session, skill, key, event_ts):
+    """Tokens Claude spent on one /pi-groom or /pi-verify run, or None when not found."""
+    path = transcript(session) if session else None
+    if not path:
+        return None
+    start = end = None
+    for d in lines(path):
+        t = ts(d.get("timestamp"))
+        if not t or not typed_prompt(d):
+            continue
+        c = d["message"]["content"]
+        text = c if isinstance(c, str) else " ".join(p.get("text", "") for p in c)
+        if f"<command-name>/{skill}</command-name>" in text and key.lower() in text.lower() and \
+                (event_ts is None or t <= event_ts):
+            start, end = t, None  # the last invocation before the event
+        elif start and event_ts and t > event_ts and end is None:
+            end = t
+    if not start:
+        return None
+    msgs = {}
+    files = [path] + glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "*.jsonl"))
+    for f in files:
+        for d in lines(f):
+            m = d.get("message") or {}
+            t = ts(d.get("timestamp"))
+            if d.get("type") != "assistant" or not m.get("usage") or not t:
+                continue
+            if t >= start and (end is None or t < end):
+                msgs[(f, m.get("id"))] = m  # one API call is written once per content block
+    u = {"calls": len(msgs), "input": 0, "cache_write": 0, "cache_read": 0, "output": 0, "models": set()}
+    for m in msgs.values():
+        x = m["usage"]
+        u["input"] += x.get("input_tokens", 0)
+        u["cache_write"] += x.get("cache_creation_input_tokens", 0)
+        u["cache_read"] += x.get("cache_read_input_tokens", 0)
+        u["output"] += x.get("output_tokens", 0)
+        u["models"].add(m.get("model"))
+    u["models"] = sorted(x for x in u["models"] if x)
+    u["total"] = u["input"] + u["cache_write"] + u["cache_read"] + u["output"]
+    u["window"] = [start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds") if end else None]
+    return u
+
+
+def join(records):
+    """One entry per ticket: its latest record of each event (a re-run replaces the earlier one)."""
+    tickets = {}
+    for r in records:
+        tickets.setdefault(r["key"], {})[r["event"]] = r
+    out = []
+    for key, ev in tickets.items():
+        g, v, e = ev.get("groom"), ev.get("verify"), ev.get("end")
+        pi = (v or {}).get("pi") or (e or {}).get("pi")
+        out.append({
+            "key": key, "repo": next((r.get("repo") for r in ev.values() if r.get("repo")), None),
+            "groomed": (g or ev.get("start") or {}).get("ts"),
+            "outcome": (v or {}).get("outcome") or ((e or {}).get("report") or {}).get("result"),
+            "rework_rounds": (v or {}).get("rework_rounds"), "pr": (v or {}).get("pr"),
+            "pi": pi, "brief_chars": (g or {}).get("brief_chars"),
+            "claude_groom": claude_usage(g.get("claude_session"), "pi-groom", key, ts(g["ts"])) if g else None,
+            "claude_verify": claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"])) if v else None,
+        })
+    return sorted(out, key=lambda x: x["groomed"] or "")
+
+
+
+
+# --- numbers ---------------------------------------------------------------
+
+def k(n):
+    if n is None:
+        return "-"
+    return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(round(n))
+
+
+def mins(s):
+    return "-" if s is None else f"{s / 60:.0f}m"
+
+
+def med(vals):
+    vals = [x for x in vals if x is not None]
+    return statistics.median(vals) if vals else None
+
+
+def tot(u):
+    return (u or {}).get("total")
+
+
+def stats(rows):
+    done = [r for r in rows if r["outcome"]]
+    passed = [r for r in done if r["outcome"] in ("pass", "done")]
+    clean = [r for r in passed if not r["rework_rounds"]]
+    models = {}
+    for r in rows:
+        m = ((r["pi"] or {}).get("model") or "?").split("/")[-1]
+        models[m] = models.get(m, 0) + 1
+    return done, passed, clean, models
+
+
+def pct(n, d):
+    return f"{round(100 * n / d)}%" if d else "-"
+
+
+# --- plain (a pipe, or --plain) --------------------------------------------
+
+def plain(rows):
+    head = ["ticket", "outcome", "rework", "turns", "pi tok", "pi time", "groom", "verify", "out"]
+    body = [[r["key"], r["outcome"] or "-",
+             "-" if r["rework_rounds"] is None else str(r["rework_rounds"]),
+             str((r["pi"] or {}).get("turns", "-")), k((r["pi"] or {}).get("total_tokens")),
+             mins((r["pi"] or {}).get("wall_seconds")), k(tot(r["claude_groom"])),
+             k(tot(r["claude_verify"])),
+             k(sum((u or {}).get("output", 0) for u in (r["claude_groom"], r["claude_verify"])))
+             if r["claude_groom"] or r["claude_verify"] else "-"] for r in rows]
+    w = [max(len(x) for x in col) for col in zip(head, *body)]
+    for row in [head] + body:
+        print("  ".join(c.ljust(n) for c, n in zip(row, w)).rstrip())
+    done, passed, clean, models = stats(rows)
+    print(f"\n{len(rows)} tickets, {len(done)} finished: {len(passed)} passed, {len(clean)} with no rework")
+    print(f"median: pi time {mins(med([(r['pi'] or {}).get('wall_seconds') for r in rows]))}, "
+          f"pi tokens {k(med([(r['pi'] or {}).get('total_tokens') for r in rows]))}, "
+          f"Claude groom {k(med([tot(r['claude_groom']) for r in rows]))}, "
+          f"verify {k(med([tot(r['claude_verify']) for r in rows]))}")
+    print("pi models: " + ", ".join(f"{m} ({n})" for m, n in models.items()))
+    print(FOOTNOTE)
+    missing = [r["key"] for r in rows if r["claude_groom"] is None or r["claude_verify"] is None]
+    if missing:
+        print("no Claude numbers for: " + ", ".join(missing))
+
+
+FOOTNOTE = "Claude tokens: input, cache write, cache read and output; 'out' is output only."
+
+
+# --- dashboard (a terminal) --------------------------------------------------
+# Truecolor when the terminal says so, else the nearest xterm-256 colour.
+
+TRUECOLOR = os.environ.get("COLORTERM", "") in ("truecolor", "24bit")
+VIOLET, FUCHSIA, CYAN = (167, 139, 250), (232, 121, 249), (103, 232, 249)
+GREEN, RED, AMBER = (74, 222, 128), (248, 113, 113), (251, 191, 36)
+TEXT, DIM, FAINT = (228, 228, 231), (140, 140, 155), (70, 70, 85)
+ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+OUTCOME = {"pass": ("✓", GREEN), "done": ("✓", GREEN), "fail": ("✗", RED), "failed": ("✗", RED),
+           "needs-user": ("◐", AMBER), "blocked": ("◐", AMBER)}
+
+
+def fg(rgb, text, bold=False):
+    r, g, b = rgb
+    code = (f"38;2;{r};{g};{b}" if TRUECOLOR
+            else f"38;5;{16 + 36 * round(r / 51) + 6 * round(g / 51) + round(b / 51)}")
+    return f"\033[{'1;' if bold else ''}{code}m{text}\033[0m"
+
+
+def mix(a, b, t):
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def gradient(text, a=VIOLET, b=FUCHSIA, bold=False):
+    n = max(len(text) - 1, 1)
+    return "".join(fg(mix(a, b, i / n), ch, bold) for i, ch in enumerate(text))
+
+
+def vlen(text):
+    return len(ANSI_RE.sub("", text))
+
+
+def pad(text, width):
+    return text + " " * max(width - vlen(text), 0)
+
+
+def bar(value, top, width, a=VIOLET, b=FUCHSIA):
+    """A gradient bar with eighth-block precision, on a faint track."""
+    eighths = round(width * 8 * value / top) if top else 0
+    full, part = divmod(eighths, 8)
+    cells = "█" * full + (" ▏▎▍▌▋▊▉"[part] if part else "")
+    filled = "".join(fg(mix(a, b, i / max(width - 1, 1)), c) for i, c in enumerate(cells))
+    return filled + fg(FAINT, "·" * (width - len(cells)))
+
+
+def section(title, width, extra=""):
+    label, tail = f" {title} ", f" {extra} " if extra else ""
+    rule = max(width - len(label) - len(tail) - 2, 0)
+    return (fg(FAINT, "──") + gradient(label, VIOLET, CYAN, bold=True) + fg(FAINT, "─" * rule)
+            + fg(DIM, tail))
+
+
+def chart(items, width, colours, fmt=str):
+    """One bar per (label, value), padded to `width`."""
+    label_w = min(max(len(lbl) for lbl, _ in items) + 1, 12)
+    top = max(v for _, v in items) or 1
+    bar_w = max(width - label_w - 8, 6)
+    return [pad(" " + fg(TEXT, lbl[:label_w - 1].ljust(label_w))
+                + bar(v, top, bar_w, *colours.get(lbl, (VIOLET, FUCHSIA)))
+                + fg(TEXT, fmt(v).rjust(7), bold=True), width) for lbl, v in items]
+
+
+def side_by_side(left, right, width):
+    for i in range(max(len(left), len(right))):
+        print(pad(left[i] if i < len(left) else "", width) + "  " + (right[i] if i < len(right) else ""))
+
+
+def stacked(parts, total, width):
+    """One bar split into coloured parts, scaled so `total` fills `width`."""
+    out, used = "", 0
+    for value, rgb in parts:
+        n = round(width * value / total) if total else 0
+        n = min(n, width - used)
+        out += fg(rgb, "█" * n)
+        used += n
+    return out + fg(FAINT, "·" * (width - used))
+
+
+def dashboard(rows):
+    width = min(shutil.get_terminal_size((80, 24)).columns, 80) - 2  # 78 at most: never wraps
+    col = (width - 2) // 2
+    done, passed, clean, models = stats(rows)
+
+    title = " " + gradient("◆ pi-task-stats", bold=True) + fg(DIM, f" · {len(rows)} tickets") + " "
+    stamp = " " + fg(DIM, datetime.datetime.now().strftime("%a %b %d %H:%M")) + " "
+    print(fg(VIOLET, "╭─") + title + fg(VIOLET, "─" * (width - 4 - vlen(title) - vlen(stamp)))
+          + stamp + fg(VIOLET, "─╮"))
+    cards = [(pct(len(passed), len(done)), "passed", GREEN),
+             (pct(len(clean), len(passed)), "no rework", CYAN),
+             (mins(med([(r["pi"] or {}).get("wall_seconds") for r in rows])), "pi median", VIOLET),
+             (k(med([(tot(r["claude_groom"]) or 0) + (tot(r["claude_verify"]) or 0)
+                     for r in rows if r["claude_groom"] or r["claude_verify"]])), "Claude/ticket", FUCHSIA)]
+    line = "   ".join(fg(c, big, bold=True) + " " + fg(DIM, what) for big, what, c in cards)
+    print(fg(VIOLET, "│") + " " + pad(line, width - 3) + fg(VIOLET, "│"))
+    print(fg(VIOLET, "╰" + "─" * (width - 2) + "╯"))
+
+    # One row per ticket: 72 columns.
+    print(section("TICKETS", width, f"{len(clean)}/{len(rows)} clean"))
+    print(fg(DIM, " ticket      result       rw  turns  pi tok  pi time   groom  verify"))
+    for r in rows:
+        pi = r["pi"] or {}
+        mark, rgb = OUTCOME.get(r["outcome"] or "", ("·", DIM))
+        rw = r["rework_rounds"]
+        print(" " + fg(TEXT, r["key"].ljust(12), bold=True)
+              + fg(rgb, f"{mark} {(r['outcome'] or 'open')[:10]}".ljust(13))
+              + fg(GREEN if rw == 0 else AMBER if rw else DIM, ("-" if rw is None else str(rw)).ljust(4))
+              + fg(TEXT, str(pi.get("turns", "-")).rjust(5))
+              + fg(CYAN, k(pi.get("total_tokens")).rjust(8))
+              + fg(TEXT, mins(pi.get("wall_seconds")).rjust(9))
+              + fg(VIOLET, k(tot(r["claude_groom"])).rjust(8))
+              + fg(FUCHSIA, k(tot(r["claude_verify"])).rjust(8)))
+
+    # pi's tool calls, and Claude's tokens by phase.
+    calls = {}
+    for r in rows:
+        for name, n in ((r["pi"] or {}).get("tool_calls") or {}).items():
+            calls[name] = calls.get(name, 0) + n
+    used = lambda ph, part: sum((r[f"claude_{ph}"] or {}).get(part, 0) for r in rows)
+    phases = [("groom", used("groom", "total")), ("verify", used("verify", "total")),
+              ("output", used("groom", "output") + used("verify", "output"))]
+    left = [section("PI TOOL CALLS", col)]
+    left += chart(sorted(calls.items(), key=lambda kv: -kv[1])[:4], col,
+                  {n: (CYAN, VIOLET) for n in calls}) if calls else [" " + fg(DIM, "none logged")]
+    right = [section("CLAUDE TOKENS", col)] + chart(
+        phases, col, {"groom": (VIOLET, FUCHSIA), "verify": (FUCHSIA, mix(FUCHSIA, RED, 0.4)),
+                      "output": (AMBER, mix(AMBER, RED, 0.4))}, fmt=k)
+    print()
+    side_by_side(left, right, col)
+
+    # Where each ticket's tokens went: the balance between grooming and pi.
+    print()
+    print(section("WHERE THE TOKENS WENT", width, "per ticket"))
+    totals = [(tot(r["claude_groom"]) or 0, tot(r["claude_verify"]) or 0,
+               (r["pi"] or {}).get("total_tokens") or 0) for r in rows]
+    top = max((sum(t) for t in totals), default=0)
+    for r, (g, v, p) in zip(rows, totals):
+        claude = g + v
+        share = f"{round(100 * claude / (claude + p))}% Claude" if claude + p else ""
+        print(" " + fg(TEXT, r["key"].ljust(10)) + stacked([(g, VIOLET), (v, FUCHSIA), (p, CYAN)], top, 44)
+              + fg(TEXT, k(g + v + p).rjust(7), bold=True) + fg(DIM, ("  " + share).ljust(14)))
+    print(" " + " " * 10 + fg(VIOLET, "█") + fg(DIM, " groom  ") + fg(FUCHSIA, "█")
+          + fg(DIM, " verify  ") + fg(CYAN, "█") + fg(DIM, " pi (local)"))
+
+    print()
+    print(" " + fg(DIM, "pi models ") + fg(DIM, " · ").join(
+        fg(TEXT, m[:40]) + " " + fg(FUCHSIA, str(n), bold=True) for m, n in models.items()))
+    print(" " + fg(DIM, "Claude: input, cache write, cache read and output tokens."))
+    missing = [r["key"] for r in rows if r["claude_groom"] is None or r["claude_verify"] is None]
+    if missing:
+        print(" " + fg(AMBER, "no Claude numbers for: " + ", ".join(missing)))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("keys", nargs="*")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--plain", action="store_true", help="plain text on a terminal too")
+    a = ap.parse_args()
+    path = log_path()
+    if not os.path.exists(path):
+        sys.exit(f"pi-task-stats: no run log at {path} yet")
+    records = list(lines(path))
+    if a.keys:
+        want = {x.upper() for x in a.keys}
+        records = [r for r in records if r.get("key") in want]
+    rows = join(records)
+    if a.json:
+        print(json.dumps(rows, indent=2, default=str))
+        return
+    if not rows:
+        sys.exit("pi-task-stats: no matching records")
+    if a.plain or not sys.stdout.isatty():
+        plain(rows)
+    else:
+        dashboard(rows)
+
+
+if __name__ == "__main__":
+    main()

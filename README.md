@@ -152,6 +152,12 @@ also carry pi's stats from its own session files: model, turns, tool calls,
 input, cache-read and output tokens, peak context, model and wall time. The
 Claude session id names that session's transcript, for its own token use.
 
+`pi-task-stats` (link it into your PATH like `pi-task-run`) prints one row per
+ticket and the totals: outcome, rework, pi's model, turns, tokens and time,
+and Claude's tokens for the groom and the verify. Claude's are read from the
+transcripts, counted only from the `/pi-groom` or `/pi-verify` invocation to
+the next prompt you typed. `--json` gives the joined records.
+
 ## How it knows a turn is done
 
 `start` loads a small extension of pi-pane's own, `extensions/pane-signal.ts`.
