@@ -14,6 +14,10 @@ come from the transcripts of the sessions the groom and verify records name
 (~/.claude*/projects/*/<session>.jsonl, subagents included), counted only from
 the /pi-groom or /pi-verify invocation for that ticket to the first prompt
 typed after the logged event: the rest of the session was other work.
+
+Review rounds (a pull request's review fed back through /pi-rework) are their
+own phase: each round's triage (/pi-rework), pi's run and its verify are
+added up per ticket, and never replace the first run's numbers.
 """
 import argparse, datetime, glob, json, os, re, shutil, statistics, sys
 
@@ -99,15 +103,45 @@ def claude_usage(session, skill, key, event_ts):
     return u
 
 
+REWORK = ("rework-groom", "rework-start", "rework-end", "rework-verify")
+USAGE = ("calls", "input", "cache_write", "cache_read", "output", "total")
+
+
+def add_usage(parts):
+    parts = [u for u in parts if u]
+    return {f: sum(u.get(f, 0) for u in parts) for f in USAGE} if parts else None
+
+
+def review(key, rounds):
+    """Review rounds added up: Claude's triage and verify tokens, and pi's work."""
+    claude, pi = [], {"turns": 0, "total_tokens": 0, "wall_seconds": 0, "tool_calls": {}}
+    for ev in rounds.values():
+        g, v = ev.get("rework-groom"), ev.get("rework-verify")
+        claude.append(claude_usage(g.get("claude_session"), "pi-rework", key, ts(g["ts"])) if g else None)
+        claude.append(claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"])) if v else None)
+        p = (v or {}).get("pi") or (ev.get("rework-end") or {}).get("pi") or {}
+        for f in ("turns", "total_tokens", "wall_seconds"):
+            pi[f] += p.get(f) or 0
+        for name, n in (p.get("tool_calls") or {}).items():
+            pi["tool_calls"][name] = pi["tool_calls"].get(name, 0) + n
+    return add_usage(claude), pi
+
+
 def join(records):
-    """One entry per ticket: its latest record of each event (a re-run replaces the earlier one)."""
-    tickets = {}
+    """One entry per ticket: its latest record of each event (a re-run replaces the earlier one),
+    plus its review rounds, each round's latest record of each rework event."""
+    tickets, rounds = {}, {}
     for r in records:
-        tickets.setdefault(r["key"], {})[r["event"]] = r
+        if r["event"] in REWORK:
+            rounds.setdefault(r["key"], {}).setdefault(r.get("round"), {})[r["event"]] = r
+        else:
+            tickets.setdefault(r["key"], {})[r["event"]] = r
     out = []
-    for key, ev in tickets.items():
+    for key in {**tickets, **rounds}:
+        ev = tickets.get(key, {})
         g, v, e = ev.get("groom"), ev.get("verify"), ev.get("end")
         pi = (v or {}).get("pi") or (e or {}).get("pi")
+        claude_review, pi_review = review(key, rounds.get(key, {}))
         out.append({
             "key": key, "repo": next((r.get("repo") for r in ev.values() if r.get("repo")), None),
             "groomed": (g or ev.get("start") or {}).get("ts"),
@@ -116,8 +150,21 @@ def join(records):
             "pi": pi, "brief_chars": (g or {}).get("brief_chars"),
             "claude_groom": claude_usage(g.get("claude_session"), "pi-groom", key, ts(g["ts"])) if g else None,
             "claude_verify": claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"])) if v else None,
+            "review_rounds": len(rounds.get(key, {})), "claude_review": claude_review, "pi_review": pi_review,
         })
     return sorted(out, key=lambda x: x["groomed"] or "")
+
+
+def pi_all(r, field):
+    """pi's first run and its review rounds together."""
+    first = (r["pi"] or {}).get(field)
+    more = (r["pi_review"] or {}).get(field) or 0
+    return None if first is None and not more else (first or 0) + more
+
+
+def claude_all(r, part="total"):
+    us = [r["claude_groom"], r["claude_verify"], r["claude_review"]]
+    return sum((u or {}).get(part, 0) for u in us) if any(us) else None
 
 
 
@@ -161,23 +208,25 @@ def pct(n, d):
 # --- plain (a pipe, or --plain) --------------------------------------------
 
 def plain(rows):
-    head = ["ticket", "outcome", "rework", "turns", "pi tok", "pi time", "groom", "verify", "out"]
+    head = ["ticket", "outcome", "rework", "review", "turns", "pi tok", "pi time", "groom", "verify",
+            "rev tok", "out"]
     body = [[r["key"], r["outcome"] or "-",
-             "-" if r["rework_rounds"] is None else str(r["rework_rounds"]),
-             str((r["pi"] or {}).get("turns", "-")), k((r["pi"] or {}).get("total_tokens")),
-             mins((r["pi"] or {}).get("wall_seconds")), k(tot(r["claude_groom"])),
-             k(tot(r["claude_verify"])),
-             k(sum((u or {}).get("output", 0) for u in (r["claude_groom"], r["claude_verify"])))
-             if r["claude_groom"] or r["claude_verify"] else "-"] for r in rows]
+             "-" if r["rework_rounds"] is None else str(r["rework_rounds"]), str(r["review_rounds"]),
+             str(pi_all(r, "turns") if pi_all(r, "turns") is not None else "-"), k(pi_all(r, "total_tokens")),
+             mins(pi_all(r, "wall_seconds")), k(tot(r["claude_groom"])), k(tot(r["claude_verify"])),
+             k(tot(r["claude_review"])), k(claude_all(r, "output"))] for r in rows]
     w = [max(len(x) for x in col) for col in zip(head, *body)]
     for row in [head] + body:
         print("  ".join(c.ljust(n) for c, n in zip(row, w)).rstrip())
     done, passed, clean, models = stats(rows)
     print(f"\n{len(rows)} tickets, {len(done)} finished: {len(passed)} passed, {len(clean)} with no rework")
-    print(f"median: pi time {mins(med([(r['pi'] or {}).get('wall_seconds') for r in rows]))}, "
-          f"pi tokens {k(med([(r['pi'] or {}).get('total_tokens') for r in rows]))}, "
+    reviewed = [r for r in rows if r["review_rounds"]]
+    print(f"{len(reviewed)} with review rounds ({sum(r['review_rounds'] for r in rows)} in all)")
+    print(f"median: pi time {mins(med([pi_all(r, 'wall_seconds') for r in rows]))}, "
+          f"pi tokens {k(med([pi_all(r, 'total_tokens') for r in rows]))}, "
           f"Claude groom {k(med([tot(r['claude_groom']) for r in rows]))}, "
-          f"verify {k(med([tot(r['claude_verify']) for r in rows]))}")
+          f"verify {k(med([tot(r['claude_verify']) for r in rows]))}, "
+          f"review {k(med([tot(r['claude_review']) for r in reviewed]))}")
     print("pi models: " + ", ".join(f"{m} ({n})" for m, n in models.items()))
     print(FOOTNOTE)
     missing = [r["key"] for r in rows if r["claude_groom"] is None or r["claude_verify"] is None]
@@ -185,7 +234,8 @@ def plain(rows):
         print("no Claude numbers for: " + ", ".join(missing))
 
 
-FOOTNOTE = "Claude tokens: input, cache write, cache read and output; 'out' is output only."
+FOOTNOTE = ("Claude tokens: input, cache write, cache read and output; 'out' is output only.\n"
+            "pi columns include review rounds. rework: verify reworks; review: review rounds.")
 
 
 # --- dashboard (a terminal) --------------------------------------------------
@@ -194,6 +244,7 @@ FOOTNOTE = "Claude tokens: input, cache write, cache read and output; 'out' is o
 TRUECOLOR = os.environ.get("COLORTERM", "") in ("truecolor", "24bit")
 VIOLET, FUCHSIA, CYAN = (167, 139, 250), (232, 121, 249), (103, 232, 249)
 GREEN, RED, AMBER = (74, 222, 128), (248, 113, 113), (251, 191, 36)
+ORANGE = (251, 146, 60)
 TEXT, DIM, FAINT = (228, 228, 231), (140, 140, 155), (70, 70, 85)
 ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 OUTCOME = {"pass": ("✓", GREEN), "done": ("✓", GREEN), "fail": ("✗", RED), "failed": ("✗", RED),
@@ -278,15 +329,16 @@ def dashboard(rows):
     cards = [(pct(len(passed), len(done)), "passed", GREEN),
              (pct(len(clean), len(passed)), "no rework", CYAN),
              (mins(med([(r["pi"] or {}).get("wall_seconds") for r in rows])), "pi median", VIOLET),
-             (k(med([(tot(r["claude_groom"]) or 0) + (tot(r["claude_verify"]) or 0)
-                     for r in rows if r["claude_groom"] or r["claude_verify"]])), "Claude/ticket", FUCHSIA)]
+             (k(med([claude_all(r) for r in rows])), "Claude/ticket", FUCHSIA)]
     line = "   ".join(fg(c, big, bold=True) + " " + fg(DIM, what) for big, what, c in cards)
     print(fg(VIOLET, "│") + " " + pad(line, width - 3) + fg(VIOLET, "│"))
     print(fg(VIOLET, "╰" + "─" * (width - 2) + "╯"))
 
-    # One row per ticket: 72 columns.
+    # One row per ticket: 76 columns.
     print(section("TICKETS", width, f"{len(clean)}/{len(rows)} clean"))
-    print(fg(DIM, " ticket      result       rw  turns  pi tok  pi time   groom  verify"))
+    print(fg(DIM, " " + "ticket".ljust(12) + "result".ljust(13) + "rw".ljust(4) + "rev".ljust(4)
+             + "turns".rjust(5) + "pi tok".rjust(8) + "pi time".rjust(8)
+             + "groom".rjust(7) + "verify".rjust(7) + "review".rjust(7)))
     for r in rows:
         pi = r["pi"] or {}
         mark, rgb = OUTCOME.get(r["outcome"] or "", ("·", DIM))
@@ -294,42 +346,47 @@ def dashboard(rows):
         print(" " + fg(TEXT, r["key"].ljust(12), bold=True)
               + fg(rgb, f"{mark} {(r['outcome'] or 'open')[:10]}".ljust(13))
               + fg(GREEN if rw == 0 else AMBER if rw else DIM, ("-" if rw is None else str(rw)).ljust(4))
-              + fg(TEXT, str(pi.get("turns", "-")).rjust(5))
-              + fg(CYAN, k(pi.get("total_tokens")).rjust(8))
-              + fg(TEXT, mins(pi.get("wall_seconds")).rjust(9))
-              + fg(VIOLET, k(tot(r["claude_groom"])).rjust(8))
-              + fg(FUCHSIA, k(tot(r["claude_verify"])).rjust(8)))
+              + fg(ORANGE if r["review_rounds"] else DIM, str(r["review_rounds"]).ljust(4))
+              + fg(TEXT, str(pi_all(r, "turns") if pi else "-").rjust(5))
+              + fg(CYAN, k(pi_all(r, "total_tokens")).rjust(8))
+              + fg(TEXT, mins(pi_all(r, "wall_seconds")).rjust(8))
+              + fg(VIOLET, k(tot(r["claude_groom"])).rjust(7))
+              + fg(FUCHSIA, k(tot(r["claude_verify"])).rjust(7))
+              + fg(ORANGE, k(tot(r["claude_review"])).rjust(7)))
 
     # pi's tool calls, and Claude's tokens by phase.
     calls = {}
     for r in rows:
-        for name, n in ((r["pi"] or {}).get("tool_calls") or {}).items():
-            calls[name] = calls.get(name, 0) + n
+        for src in (r["pi"], r["pi_review"]):
+            for name, n in ((src or {}).get("tool_calls") or {}).items():
+                calls[name] = calls.get(name, 0) + n
     used = lambda ph, part: sum((r[f"claude_{ph}"] or {}).get(part, 0) for r in rows)
     phases = [("groom", used("groom", "total")), ("verify", used("verify", "total")),
-              ("output", used("groom", "output") + used("verify", "output"))]
+              ("review", used("review", "total")),
+              ("output", used("groom", "output") + used("verify", "output") + used("review", "output"))]
     left = [section("PI TOOL CALLS", col)]
     left += chart(sorted(calls.items(), key=lambda kv: -kv[1])[:4], col,
                   {n: (CYAN, VIOLET) for n in calls}) if calls else [" " + fg(DIM, "none logged")]
     right = [section("CLAUDE TOKENS", col)] + chart(
         phases, col, {"groom": (VIOLET, FUCHSIA), "verify": (FUCHSIA, mix(FUCHSIA, RED, 0.4)),
-                      "output": (AMBER, mix(AMBER, RED, 0.4))}, fmt=k)
+                      "review": (ORANGE, mix(ORANGE, RED, 0.4)), "output": (AMBER, mix(AMBER, RED, 0.4))}, fmt=k)
     print()
     side_by_side(left, right, col)
 
     # Where each ticket's tokens went: the balance between grooming and pi.
     print()
     print(section("WHERE THE TOKENS WENT", width, "per ticket"))
-    totals = [(tot(r["claude_groom"]) or 0, tot(r["claude_verify"]) or 0,
-               (r["pi"] or {}).get("total_tokens") or 0) for r in rows]
+    totals = [(tot(r["claude_groom"]) or 0, tot(r["claude_verify"]) or 0, tot(r["claude_review"]) or 0,
+               pi_all(r, "total_tokens") or 0) for r in rows]
     top = max((sum(t) for t in totals), default=0)
-    for r, (g, v, p) in zip(rows, totals):
-        claude = g + v
+    for r, (g, v, rv, p) in zip(rows, totals):
+        claude = g + v + rv
         share = f"{round(100 * claude / (claude + p))}% Claude" if claude + p else ""
-        print(" " + fg(TEXT, r["key"].ljust(10)) + stacked([(g, VIOLET), (v, FUCHSIA), (p, CYAN)], top, 44)
-              + fg(TEXT, k(g + v + p).rjust(7), bold=True) + fg(DIM, ("  " + share).ljust(14)))
+        print(" " + fg(TEXT, r["key"].ljust(10))
+              + stacked([(g, VIOLET), (v, FUCHSIA), (rv, ORANGE), (p, CYAN)], top, 44)
+              + fg(TEXT, k(claude + p).rjust(7), bold=True) + fg(DIM, ("  " + share).ljust(14)))
     print(" " + " " * 10 + fg(VIOLET, "█") + fg(DIM, " groom  ") + fg(FUCHSIA, "█")
-          + fg(DIM, " verify  ") + fg(CYAN, "█") + fg(DIM, " pi (local)"))
+          + fg(DIM, " verify  ") + fg(ORANGE, "█") + fg(DIM, " review  ") + fg(CYAN, "█") + fg(DIM, " pi (local)"))
 
     print()
     print(" " + fg(DIM, "pi models ") + fg(DIM, " · ").join(

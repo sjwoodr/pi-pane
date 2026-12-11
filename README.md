@@ -122,10 +122,19 @@ the brief lives in a ticket comment.
 3. `/pi-verify KEY` (skill, in a fresh session): reads the brief and pi's
    report, checks the diff, runs the brief's checks, then commits, pushes and
    opens the pull request, or sends pi the rework.
+4. `/pi-rework KEY` (skill, in a fresh session, once the pull request has
+   review comments): decides each comment (fix, decline or ask, checked
+   first), and posts a rework brief (`rework:` and `round:` in its header)
+   and the drafted replies (`[pi-replies v1]`) on the ticket. `pi-task-run
+   KEY` then runs pi in the pull request's worktree, refusing one with
+   uncommitted changes or whose branch moved since the triage, and leaves the
+   ticket's status alone. `/pi-verify KEY` checks the fixes, pushes them and
+   posts each reply in its comment's thread.
 
 ```bash
 ln -s ~/.claude/skills/pi-pane/pi-groom ~/.claude/skills/pi-groom
 ln -s ~/.claude/skills/pi-pane/pi-verify ~/.claude/skills/pi-verify
+ln -s ~/.claude/skills/pi-pane/pi-rework ~/.claude/skills/pi-rework
 ln -s ~/.claude/skills/pi-pane/scripts/pi-task-run ~/bin/pi-task-run
 ```
 
@@ -151,12 +160,18 @@ outcome, rework rounds, pull request, the Claude session). `end` and `verify`
 also carry pi's stats from its own session files: model, turns, tool calls,
 input, cache-read and output tokens, peak context, model and wall time. The
 Claude session id names that session's transcript, for its own token use.
+A review round adds `rework-groom`, `rework-start`, `rework-end` and
+`rework-verify`, each with its `round` and pull request; their pi stats count
+only the sessions that round started.
 
 `pi-task-stats` (link it into your PATH like `pi-task-run`) prints one row per
 ticket and the totals: outcome, rework, pi's model, turns, tokens and time,
 and Claude's tokens for the groom and the verify. Claude's are read from the
 transcripts, counted only from the `/pi-groom` or `/pi-verify` invocation to
-the next prompt you typed. `--json` gives the joined records.
+the next prompt you typed. Review rounds are their own phase (`rev`, and
+`review` for Claude's triage and verify tokens), added to pi's totals, so a
+pull request that passed verify but needed review fixes shows that cost.
+`--json` gives the joined records.
 
 ## How it knows a turn is done
 

@@ -9,14 +9,24 @@ status, makes the worktree, starts pi in it with the brief's tools, sends the
 brief plus the fixed report footer, waits, and prints pi's report. Then run
 /pi-verify KEY in a fresh Claude session.
 
+A brief whose header has `rework: <pull request>` (see the pi-rework skill)
+is a review round on an open pull request instead: it runs in the existing
+worktree, refuses one with uncommitted changes or whose branch moved since
+the triage, and leaves the ticket's status alone.
+
   pi-task-run KEY                do it all, from inside the repo
   pi-task-run KEY --dry-run      parse and print the plan, change nothing
   pi-task-run KEY --print-brief  print the brief (for /pi-verify)
+  pi-task-run KEY --print-replies
+                                 print the [pi-replies v1] block posted with a
+                                 rework brief (for /pi-verify)
+  pi-task-run KEY --print-pr     print the pull request the last verify logged
   pi-task-run KEY --force        start even if the brief is stale
   pi-task-run KEY --no-wait      start pi and return
-  pi-task-run KEY --log groom|verify [k=v ...]
-                                 append a groom or verify record to the run
-                                 log (the pi-groom and pi-verify skills call it)
+  pi-task-run KEY --log EVENT [k=v ...]
+                                 append a groom, verify, rework-groom or
+                                 rework-verify record to the run log (the
+                                 skills call it)
 
 Every run appends JSON lines to the run log: start, end (when it waits), and
 the groom and verify records. verify and end also carry stats read from pi's
@@ -45,6 +55,7 @@ import argparse, base64, datetime, glob, json, os, re, shlex, shutil, subprocess
 
 PI_PANE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pi-pane")
 MARK = "[pi-brief v1]"
+REPLIES = "[pi-replies v1]"
 FOOTER = """
 Use only these tools: {tools}. Change nothing else.
 Do not run git commit, git push, or anything that writes outside this folder.
@@ -110,14 +121,16 @@ def code_blocks(node):
 
 
 def find_brief(key):
+    """The newest brief you posted: its text, when, and every code block of that comment."""
     me = jira("GET", "/rest/api/3/myself")["accountId"]
     data = jira("GET", f"/rest/api/3/issue/{key}/comment?orderBy=-created&maxResults=100")
     for c in data.get("comments", []):
         if c.get("author", {}).get("accountId") != me:
             continue
-        for text in code_blocks(c.get("body", {})):
-            if text.lstrip().startswith(MARK):
-                return text.strip(), c.get("created", "")
+        blocks = [t.strip() for t in code_blocks(c.get("body", {}))]
+        for text in blocks:
+            if text.startswith(MARK):
+                return text, c.get("created", ""), blocks
     die(f"{key} has no {MARK} comment by you. Groom it first: /pi-groom {key}")
 
 
@@ -146,6 +159,10 @@ def parse(text):
     if meta["thinking"] not in ("off", "minimal", "low", "medium", "high", "xhigh"):
         die(f"bad thinking {meta['thinking']!r}")
     meta["files"] = [f for f in re.split(r"[,\s]+", meta.get("files", "")) if f]
+    if meta.get("rework"):
+        if not re.fullmatch(r"\d+", meta.get("round", "1")):
+            die(f"bad round {meta['round']!r}")
+        meta["round"] = int(meta.get("round", "1"))
     return meta, body.strip()
 
 
@@ -159,6 +176,27 @@ def repo_root():
 def default_branch(root):
     out = run(["git", "-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], capture_output=True)
     return out.stdout.strip() or "origin/main"
+
+
+def git(wt, *args):
+    return run(["git", "-C", wt, *args], capture_output=True).stdout.strip()
+
+
+def rework_check(wt_dir, meta):
+    """(why, hard): why a rework round must not start in this worktree, or None.
+    A hard reason stops it even with --force."""
+    if not os.path.isdir(wt_dir):
+        return f"no worktree {wt_dir}: a rework round runs in the pull request's worktree", True
+    if git(wt_dir, "status", "--porcelain", "--untracked-files=no"):
+        return f"{wt_dir} has uncommitted changes: commit or discard them first", True
+    run(["git", "-C", wt_dir, "fetch", "-q"])
+    head, groomed = git(wt_dir, "rev-parse", "HEAD"), git(wt_dir, "rev-parse", "--verify", "-q", meta["sha"])
+    upstream = git(wt_dir, "rev-parse", "--verify", "-q", "@{upstream}")
+    if head != groomed:
+        return f"HEAD is {head[:9]}, not {meta['sha']} from the triage: the branch moved", False
+    if upstream and upstream != head:
+        return f"the pushed branch is at {upstream[:9]}, not {head[:9]}: someone pushed since the triage", False
+    return None, False
 
 
 def stale_files(root, base, meta):
@@ -237,10 +275,25 @@ def _ts(s):
         return None
 
 
-def pi_stats(wt_dir):
-    """Totals from pi's session files for this worktree (pi names the folder after its cwd)."""
+def first_ts(path):
+    with open(path) as fh:
+        for line in fh:
+            try:
+                t = json.loads(line).get("timestamp")
+            except ValueError:
+                continue
+            if isinstance(t, str):
+                return _ts(t)
+    return None
+
+
+def pi_stats(wt_dir, since=None):
+    """Totals from pi's session files for this worktree (pi names the folder after its cwd),
+    only those started at or after `since` when given (a rework round shares the worktree)."""
     folder = os.path.expanduser("~/.pi/agent/sessions/--" + wt_dir.strip("/").replace("/", "-") + "--")
     files = sorted(glob.glob(os.path.join(folder, "*.jsonl")))  # names start with the start time
+    if since:
+        files = [f for f in files if (first_ts(f) or since) >= since]
     if not files:
         return None
     s = {"session_files": files, "model": None, "thinking": None, "started": None, "last": None,
@@ -282,6 +335,23 @@ def pi_stats(wt_dir):
     return s
 
 
+def last_record(key, event):
+    """The newest run-log record of this event for this ticket, or None."""
+    rec = None
+    try:
+        with open(log_path()) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("key") == key and r.get("event") == event:
+                    rec = r
+    except OSError:
+        pass
+    return rec
+
+
 def find_worktree(root, key):
     dirs = [d for d in glob.glob(f"{root}/.worktrees/{key}-*") if os.path.isdir(d)]
     return max(dirs, key=os.path.getmtime) if dirs else None
@@ -296,16 +366,27 @@ def log_command(key, event, pairs):
         fields[k] = int(v) if re.fullmatch(r"-?\d+", v) else v
     root = repo_root()
     fields["repo"] = os.path.basename(root)
-    if event == "groom":
-        text, created = find_brief(key)
+    if event in ("groom", "rework-groom"):
+        text, created, _ = find_brief(key)
         meta, body = parse(text)
+        if bool(meta.get("rework")) != (event == "rework-groom"):
+            die(f"the newest brief {'is' if meta.get('rework') else 'is not'} a rework brief: "
+                f"log it as {'rework-groom' if meta.get('rework') else 'groom'}")
         fields.update(posted=created, groomed=meta["date"], groomed_sha=meta["sha"], slug=meta["slug"],
                       tools=meta["tools"], thinking=meta["thinking"], files=len(meta["files"]),
                       brief_chars=len(body))
+        if meta.get("rework"):
+            fields.update(pr=meta["rework"], round=meta["round"])
     else:
         wt = find_worktree(root, key)
+        since = None
+        if event == "rework-verify":
+            start = last_record(key, "rework-start") or die(f"no rework-start logged for {key}")
+            since = _ts(start["ts"])
+            fields.setdefault("round", start.get("round"))
+            fields.setdefault("pr", start.get("pr"))
         fields["worktree"] = wt
-        fields["pi"] = pi_stats(wt) if wt else None
+        fields["pi"] = pi_stats(wt, since) if wt else None
     log_event(event, key, **fields)
     print(f"logged {event} for {key} to {log_path()}")
 
@@ -325,10 +406,12 @@ def main():
     ap.add_argument("key")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--print-brief", action="store_true")
+    ap.add_argument("--print-replies", action="store_true")
+    ap.add_argument("--print-pr", action="store_true")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--no-wait", action="store_true")
     ap.add_argument("--timeout", type=int, default=1800)
-    ap.add_argument("--log", choices=["groom", "verify"])
+    ap.add_argument("--log", choices=["groom", "verify", "rework-groom", "rework-verify"])
     ap.add_argument("fields", nargs="*", help="key=value fields for --log")
     a = ap.parse_intermixed_args()  # fields may follow --log
     key = a.key.upper()
@@ -339,12 +422,21 @@ def main():
     if a.log:
         log_command(key, a.log, a.fields)
         return
+    if a.print_pr:
+        rec = last_record(key, "verify") or {}
+        print(rec.get("pr") or die(f"no verify record with a pull request for {key}"))
+        return
 
-    text, created = find_brief(key)
+    text, created, blocks = find_brief(key)
     if a.print_brief:
         print(text)
         return
+    if a.print_replies:
+        print(next((b for b in blocks if b.startswith(REPLIES)), None)
+              or die(f"the newest brief's comment has no {REPLIES} block"))
+        return
     meta, body = parse(text)
+    rework = meta.get("rework")
     root = repo_root()
     base = default_branch(root)
     session = "task-" + key.lower().replace("-", "")
@@ -354,39 +446,53 @@ def main():
     if "mcp__" not in meta["tools"]:
         pi_extra.append("--no-mcp")
 
-    changed = stale_files(root, base, meta)
     print(f"brief: posted {created}, groomed {meta['date']} @ {meta['sha']}")
+    if rework:
+        print(f"rework: round {meta['round']} of {rework}")
     print(f"worktree: {wt_dir}\nsession: {session}  tools: {meta['tools']}  thinking: {meta['thinking']}")
-    if changed:
-        show_stale(root, base, meta, changed)
-        if not a.force:
-            die(f"unrelated to the brief? pass --force. Otherwise refresh it: /pi-groom {key}", 2)
+    if rework:
+        why, hard = rework_check(wt_dir, meta)
+        changed = [why] if why else []
+        if why and (hard or not a.force):
+            die(why if hard else f"{why}. Re-triage it (/pi-rework {key}), or pass --force", 2)
+        if why:
+            print(f"warning: {why} (--force)")
+    else:
+        changed = stale_files(root, base, meta)
+        if changed:
+            show_stale(root, base, meta, changed)
+            if not a.force:
+                die(f"unrelated to the brief? pass --force. Otherwise refresh it: /pi-groom {key}", 2)
     if a.dry_run:
         print("--- message to pi ---\n" + message)
         return
 
     if session in run([PI_PANE, "list"], capture_output=True).stdout.split():
         die(f"session {session} already exists (pi-pane stop {session} first)")
-    start_ticket(key)
-    if not os.path.isdir(wt_dir):
-        make_worktree(root, base, key, meta["slug"], wt_dir)
+    if not rework:
+        start_ticket(key)
+        if not os.path.isdir(wt_dir):
+            make_worktree(root, base, key, meta["slug"], wt_dir)
 
+    started = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)  # the log's precision
     run([PI_PANE, "start", session, "--dir", wt_dir, "--tools", meta["tools"], "--", *pi_extra], check=True)
     run([PI_PANE, "send", session], input=message, check=True)
     base_sha = run(["git", "-C", root, "rev-parse", "--short", base], capture_output=True).stdout.strip()
-    log_event("start", key, repo=os.path.basename(root), base_sha=base_sha, posted=created,
-              groomed=meta["date"], groomed_sha=meta["sha"], slug=meta["slug"], tools=meta["tools"],
-              thinking=meta["thinking"], files=len(meta["files"]), brief_chars=len(body),
-              stale=changed, forced=bool(changed), session=session, worktree=wt_dir, wait=not a.no_wait)
+    extra = {"pr": rework, "round": meta["round"]} if rework else {}
+    log_event("rework-start" if rework else "start", key, repo=os.path.basename(root), base_sha=base_sha,
+              posted=created, groomed=meta["date"], groomed_sha=meta["sha"], slug=meta["slug"],
+              tools=meta["tools"], thinking=meta["thinking"], files=len(meta["files"]), brief_chars=len(body),
+              stale=changed, forced=bool(changed), session=session, worktree=wt_dir, wait=not a.no_wait,
+              **extra)
     print(f"watch: tmux attach -t {session}   (or: pp {session})")
     if a.no_wait:
         return
     w = run([PI_PANE, "wait", session, "--timeout", str(a.timeout)])
     report = run([PI_PANE, "read", session], capture_output=True).stdout
     lines = [l for l in report.splitlines() if re.match(r"(RESULT|CHANGED|CHECK|USER):", l)]
-    log_event("end", key, wait_rc=w.returncode,
+    log_event("rework-end" if rework else "end", key, wait_rc=w.returncode,
               report={l.split(":", 1)[0].lower(): l.split(":", 1)[1].strip() for l in lines},
-              pi=pi_stats(wt_dir))
+              pi=pi_stats(wt_dir, started if rework else None), **extra)
     print("\n".join(lines) if lines else "(no RESULT lines: treat as failed; read the pane)")
     if w.returncode:
         print(f"wait ended with {w.returncode} (timeout? pi may be asking something in the pane)")
