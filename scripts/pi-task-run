@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+# pi-task-run — Author: Steve Woodruff (@sjwoodr)
+# Licensed under the MIT License. See the LICENSE file in the repository root.
+"""pi-task-run: start pi on a groomed Jira ticket, with no Claude tokens spent.
+
+Reads the newest [pi-brief v1] code block that YOU posted on the ticket (see
+the pi-groom skill), refuses a stale one, moves the ticket to its start
+status, makes the worktree, starts pi in it with the brief's tools, sends the
+brief plus the fixed report footer, waits, and prints pi's report. Then run
+/pi-verify KEY in a fresh Claude session.
+
+  pi-task-run KEY                do it all, from inside the repo
+  pi-task-run KEY --dry-run      parse and print the plan, change nothing
+  pi-task-run KEY --print-brief  print the brief (for /pi-verify)
+  pi-task-run KEY --force        start even if the brief is stale
+  pi-task-run KEY --no-wait      start pi and return
+
+Only comments by the account that owns the Jira token are read: pi runs
+outside Claude Code's permission prompts, so nobody else's comment may give
+it instructions.
+
+Environment:
+  JIRA_BASE_URL              required, e.g. https://example.atlassian.net
+  JIRA_EMAIL                 required, the token owner's login
+  JIRA_API_TOKEN             the token, or:
+  JIRA_TOKEN_CMD             a command that prints it (e.g. a keyring helper)
+  PI_JIRA_START_STATUS       status to move the ticket to (default
+                             "In Progress"; "none" skips the move)
+  PI_JIRA_START_TRANSITION   transition id, when several lead to that status
+  PI_WT_NEW                  command that creates .worktrees/{key}-{slug}, with
+                             {key} and {slug} filled in (default: git worktree
+                             add -b {key}-{slug} off origin's default branch)
+"""
+import argparse, base64, json, os, re, shlex, shutil, subprocess, sys, urllib.request
+
+PI_PANE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pi-pane")
+MARK = "[pi-brief v1]"
+FOOTER = """
+Use only these tools: {tools}. Change nothing else.
+Do not run git commit, git push, or anything that writes outside this folder.
+If you cannot do it, or anything is unclear, stop and say why. Do not guess.
+If a step needs a command only the user may run (terraform plan or apply,
+or anything that needs their credentials), do not run it or work around it:
+stop and ask the user to run it, with the exact command and its folder.
+End your reply with exactly these four lines:
+RESULT: done | failed | blocked | needs-user
+CHANGED: <what you changed, with ids, or "nothing">
+CHECK: <how to confirm it>
+USER: <the command the user must run, and its folder, or "none">"""
+
+
+def die(msg, code=1):
+    print(f"pi-task-run: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, text=True, **kw)
+
+
+def token():
+    if os.environ.get("JIRA_API_TOKEN"):
+        return os.environ["JIRA_API_TOKEN"]
+    cmd = os.environ.get("JIRA_TOKEN_CMD")
+    if not cmd:
+        die("set JIRA_API_TOKEN, or JIRA_TOKEN_CMD to a command that prints it")
+    out = run(shlex.split(cmd), capture_output=True)
+    if out.returncode or not out.stdout.strip():
+        die(f"JIRA_TOKEN_CMD printed no token: {out.stderr.strip()}")
+    return out.stdout.strip()
+
+
+_auth = None
+
+
+def jira(method, path, body=None):
+    global _auth
+    base = os.environ.get("JIRA_BASE_URL") or die("set JIRA_BASE_URL (e.g. https://example.atlassian.net)")
+    if _auth is None:
+        email = os.environ.get("JIRA_EMAIL") or die("set JIRA_EMAIL")
+        _auth = base64.b64encode(f"{email}:{token()}".encode()).decode()
+    req = urllib.request.Request(base.rstrip("/") + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    req.add_header("Authorization", "Basic " + _auth)
+    req.add_header("Accept", "application/json")
+    req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+    return json.loads(raw) if raw else None
+
+
+def code_blocks(node):
+    """Text of every codeBlock in an ADF tree."""
+    if isinstance(node, dict):
+        if node.get("type") == "codeBlock":
+            yield "".join(c.get("text", "") for c in node.get("content", []))
+            return
+        for c in node.get("content", []) or []:
+            yield from code_blocks(c)
+
+
+def find_brief(key):
+    me = jira("GET", "/rest/api/3/myself")["accountId"]
+    data = jira("GET", f"/rest/api/3/issue/{key}/comment?orderBy=-created&maxResults=100")
+    for c in data.get("comments", []):
+        if c.get("author", {}).get("accountId") != me:
+            continue
+        for text in code_blocks(c.get("body", {})):
+            if text.lstrip().startswith(MARK):
+                return text.strip(), c.get("created", "")
+    die(f"{key} has no {MARK} comment by you. Groom it first: /pi-groom {key}")
+
+
+def parse(text):
+    head, sep, body = text.partition("\n---\n")
+    if not sep:
+        die("brief has no '---' line between the header and the task")
+    meta = {}
+    for line in head.splitlines()[1:]:
+        k, _, v = line.partition(":")
+        if v:
+            meta[k.strip().lower()] = v.strip()
+    m = re.match(r"(\S+)\s*@\s*([0-9a-f]{7,40})", meta.get("groomed", ""))
+    if not m:
+        die("brief header needs 'groomed: <date> @ <sha>'")
+    meta["date"], meta["sha"] = m.groups()
+    for k in ("slug", "tools"):
+        if not meta.get(k):
+            die(f"brief header needs '{k}:'")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", meta["slug"]):
+        die(f"bad slug {meta['slug']!r}")
+    meta["tools"] = meta["tools"].replace(" ", "")
+    if not re.fullmatch(r"[A-Za-z0-9_,]+", meta["tools"]):
+        die(f"bad tools {meta['tools']!r}")
+    meta["thinking"] = meta.get("thinking", "medium")
+    if meta["thinking"] not in ("off", "minimal", "low", "medium", "high", "xhigh"):
+        die(f"bad thinking {meta['thinking']!r}")
+    meta["files"] = [f for f in re.split(r"[,\s]+", meta.get("files", "")) if f]
+    return meta, body.strip()
+
+
+def repo_root():
+    out = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True)
+    if out.returncode:
+        die("run it from inside the ticket's git repo")
+    return os.path.dirname(out.stdout.strip())  # the main checkout, even from a worktree
+
+
+def default_branch(root):
+    out = run(["git", "-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], capture_output=True)
+    return out.stdout.strip() or "origin/main"
+
+
+def stale_files(root, base, meta):
+    run(["git", "-C", root, "fetch", "-q", "origin"], check=True)
+    if not meta["files"]:
+        return []
+    out = run(["git", "-C", root, "diff", "--name-only", meta["sha"], base, "--", *meta["files"]],
+              capture_output=True)
+    if out.returncode:
+        die(f"cannot diff from groomed sha {meta['sha']}: {out.stderr.strip()}")
+    return out.stdout.split()
+
+
+def start_ticket(key):
+    status = os.environ.get("PI_JIRA_START_STATUS", "In Progress")
+    if status.lower() == "none":
+        return
+    issue = jira("GET", f"/rest/api/3/issue/{key}?fields=status")
+    if issue["fields"]["status"]["name"] == status:
+        return
+    tid = os.environ.get("PI_JIRA_START_TRANSITION")
+    if not tid:
+        ts = jira("GET", f"/rest/api/3/issue/{key}/transitions")["transitions"]
+        ids = [t["id"] for t in ts if t.get("to", {}).get("name") == status]
+        if len(ids) != 1:
+            print(f"warning: {len(ids)} transitions lead to {status!r} ({', '.join(ids) or 'none'}); "
+                  f"set PI_JIRA_START_TRANSITION. Ticket not moved.")
+            return
+        tid = ids[0]
+    try:
+        jira("POST", f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": tid}})
+        print(f"{key}: {status}")
+    except Exception as e:  # not fatal: the work can still start
+        print(f"warning: could not move {key} to {status}: {e}")
+
+
+def make_worktree(root, base, key, slug, wt_dir):
+    tpl = os.environ.get("PI_WT_NEW")
+    if tpl:
+        run(["bash", "-c", f'cd "{root}" && ' + tpl.format(key=key, slug=slug)], check=True)
+    else:
+        run(["git", "-C", root, "worktree", "add", "-b", f"{key}-{slug}", wt_dir, base], check=True)
+    if not os.path.isdir(wt_dir):
+        die(f"PI_WT_NEW did not create {wt_dir}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("key")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--print-brief", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--no-wait", action="store_true")
+    ap.add_argument("--timeout", type=int, default=1800)
+    a = ap.parse_args()
+    key = a.key.upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", key):
+        die(f"not a ticket key: {a.key}")
+
+    text, created = find_brief(key)
+    if a.print_brief:
+        print(text)
+        return
+    meta, body = parse(text)
+    root = repo_root()
+    base = default_branch(root)
+    session = "task-" + key.lower().replace("-", "")
+    wt_dir = f"{root}/.worktrees/{key}-{meta['slug']}"
+    message = body + "\n" + FOOTER.format(tools=meta["tools"])
+    pi_extra = ["--thinking", meta["thinking"]]
+    if "mcp__" not in meta["tools"]:
+        pi_extra.append("--no-mcp")
+
+    changed = stale_files(root, base, meta)
+    print(f"brief: posted {created}, groomed {meta['date']} @ {meta['sha']}")
+    print(f"worktree: {wt_dir}\nsession: {session}  tools: {meta['tools']}  thinking: {meta['thinking']}")
+    if changed:
+        print(f"STALE: {base} changed these files since grooming: " + " ".join(changed))
+        if not a.force:
+            die("re-groom, or pass --force", 2)
+    if a.dry_run:
+        print("--- message to pi ---\n" + message)
+        return
+
+    if session in run([PI_PANE, "list"], capture_output=True).stdout.split():
+        die(f"session {session} already exists (pi-pane stop {session} first)")
+    start_ticket(key)
+    if not os.path.isdir(wt_dir):
+        make_worktree(root, base, key, meta["slug"], wt_dir)
+
+    run([PI_PANE, "start", session, "--dir", wt_dir, "--tools", meta["tools"], "--", *pi_extra], check=True)
+    run([PI_PANE, "send", session], input=message, check=True)
+    print(f"watch: tmux attach -t {session}   (or: pp {session})")
+    if a.no_wait:
+        return
+    w = run([PI_PANE, "wait", session, "--timeout", str(a.timeout)])
+    report = run([PI_PANE, "read", session], capture_output=True).stdout
+    lines = [l for l in report.splitlines() if re.match(r"(RESULT|CHANGED|CHECK|USER):", l)]
+    print("\n".join(lines) if lines else "(no RESULT lines: treat as failed; read the pane)")
+    if w.returncode:
+        print(f"wait ended with {w.returncode} (timeout? pi may be asking something in the pane)")
+    if shutil.which("notify-send"):
+        run(["notify-send", f"pi finished {key}", lines[0] if lines else "no RESULT line"], check=False)
+    print(f"next: in a FRESH Claude session, /pi-verify {key}")
+
+
+if __name__ == "__main__":
+    main()

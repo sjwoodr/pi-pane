@@ -102,6 +102,45 @@ re-reads Claude's whole context, so checking pi's work from a long session can
 cost as much as doing the work. When Claude's context is large as a task
 arrives, it asks first whether to `/compact`, `/clear` or go ahead.
 
+## Groom ahead, run without Claude, verify fresh
+
+pi-task spends Claude tokens on setup: reading the ticket, researching,
+writing the brief. Three more pieces move that work to a day with capacity to
+spare and leave only a cheap check for the day the work runs. They need Jira:
+the brief lives in a ticket comment.
+
+1. `/pi-groom KEY` (skill): Claude researches the ticket, decides the design
+   and posts a `[pi-brief v1]` code block on it, with the tools pi gets, the
+   files it touches and the commands that check the result.
+2. `pi-task-run KEY` (script, run it yourself from the repo): reads the newest
+   brief, moves the ticket to its start status, makes the worktree, starts pi
+   with the brief's tools, sends the brief, waits and prints pi's report. No
+   Claude involved. It reads only briefs posted by the account that owns the
+   Jira token, since pi works outside Claude Code's permission prompts, and it
+   refuses a brief when the files it names have changed on the default branch
+   since it was groomed (`--force` overrides). `--dry-run` shows the plan.
+3. `/pi-verify KEY` (skill, in a fresh session): reads the brief and pi's
+   report, checks the diff, runs the brief's checks, then commits, pushes and
+   opens the pull request, or sends pi the rework.
+
+```bash
+ln -s ~/.claude/skills/pi-pane/pi-groom ~/.claude/skills/pi-groom
+ln -s ~/.claude/skills/pi-pane/pi-verify ~/.claude/skills/pi-verify
+ln -s ~/.claude/skills/pi-pane/scripts/pi-task-run ~/bin/pi-task-run
+```
+
+`pi-task-run` reads its settings from the environment (`pi-task-run --help`
+lists them all):
+
+| Variable | |
+|---|---|
+| `JIRA_BASE_URL` | required, e.g. `https://example.atlassian.net` |
+| `JIRA_EMAIL` | required, the token owner's login |
+| `JIRA_API_TOKEN` or `JIRA_TOKEN_CMD` | the token, or a command that prints it (a keyring helper, say) |
+| `PI_JIRA_START_STATUS` | status to move the ticket to; default `In Progress`, `none` skips it |
+| `PI_JIRA_START_TRANSITION` | transition id, when several lead to that status |
+| `PI_WT_NEW` | command that creates `.worktrees/{key}-{slug}`; default `git worktree add -b {key}-{slug}` off origin's default branch |
+
 ## How it knows a turn is done
 
 `start` loads a small extension of pi-pane's own, `extensions/pane-signal.ts`.
