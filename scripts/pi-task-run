@@ -172,6 +172,21 @@ def stale_files(root, base, meta):
     return out.stdout.split()
 
 
+STALE_DIFF_LINES = 40  # a longer diff shows as a stat only
+
+
+def show_stale(root, base, meta, changed):
+    """What changed, so the user can judge it before a --force or a re-groom."""
+    rng = [meta["sha"], base, "--", *changed]
+    print(f"STALE: {base} changed these files since grooming ({meta['sha']}):")
+    print(run(["git", "-C", root, "diff", "--stat", *rng], capture_output=True).stdout.rstrip())
+    diff = run(["git", "-C", root, "diff", "--no-color", *rng], capture_output=True).stdout
+    if len(diff.splitlines()) <= STALE_DIFF_LINES:
+        print(diff.rstrip())
+    else:
+        print(f"(diff over {STALE_DIFF_LINES} lines: git diff {' '.join(rng)})")
+
+
 def start_ticket(key):
     status = os.environ.get("PI_JIRA_START_STATUS", "In Progress")
     if status.lower() == "none":
@@ -343,9 +358,9 @@ def main():
     print(f"brief: posted {created}, groomed {meta['date']} @ {meta['sha']}")
     print(f"worktree: {wt_dir}\nsession: {session}  tools: {meta['tools']}  thinking: {meta['thinking']}")
     if changed:
-        print(f"STALE: {base} changed these files since grooming: " + " ".join(changed))
+        show_stale(root, base, meta, changed)
         if not a.force:
-            die("re-groom, or pass --force", 2)
+            die(f"unrelated to the brief? pass --force. Otherwise refresh it: /pi-groom {key}", 2)
     if a.dry_run:
         print("--- message to pi ---\n" + message)
         return

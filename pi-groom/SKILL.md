@@ -19,7 +19,11 @@ brief names an `mcp__` tool, and only the repo's own context files.
 ## Steps
 
 1. Read the ticket and ALL its comments. If a `[pi-brief v1]` comment exists,
-   this is a re-groom: say what changed since it.
+   this is a re-groom: say what changed since it. When it is a refresh because
+   `pi-task-run` refused the brief as stale, start from that brief, not from
+   scratch: read only `git diff <groomed sha> origin/main -- <its files>`,
+   change the lines of the brief that diff affects, and post it again with
+   the new `groomed:` sha. Redo research only where the diff calls for it.
 2. Decide whether pi fits. It does not, so say so and stop, when the work
    needs credentials, network, cloud or infrastructure commands, or the
    tracker mid-task; when a design question is still open (ask the user
