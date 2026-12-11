@@ -36,7 +36,8 @@ brief names an `mcp__` tool, and only the repo's own context files.
    script reads only code blocks, only in comments by the token's owner (the
    user), newest first, so a re-groom is just a new comment.
 6. Dry-run it from the repo: `pi-task-run KEY --dry-run`. It must parse and
-   print the message. Fix and re-post if not.
+   print the message. Fix and re-post if not. Then log the groom:
+   `pi-task-run KEY --log groom comment=<comment id> claude_session=$CLAUDE_CODE_SESSION_ID`.
 7. Tell the user: the ticket is groomed, the one-line plan, and the command
    to run, `pi-task-run KEY`.
 

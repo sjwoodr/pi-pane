@@ -14,6 +14,13 @@ brief plus the fixed report footer, waits, and prints pi's report. Then run
   pi-task-run KEY --print-brief  print the brief (for /pi-verify)
   pi-task-run KEY --force        start even if the brief is stale
   pi-task-run KEY --no-wait      start pi and return
+  pi-task-run KEY --log groom|verify [k=v ...]
+                                 append a groom or verify record to the run
+                                 log (the pi-groom and pi-verify skills call it)
+
+Every run appends JSON lines to the run log: start, end (when it waits), and
+the groom and verify records. verify and end also carry stats read from pi's
+own session files (model, turns, tokens, tool calls, time).
 
 Only comments by the account that owns the Jira token are read: pi runs
 outside Claude Code's permission prompts, so nobody else's comment may give
@@ -30,8 +37,11 @@ Environment:
   PI_WT_NEW                  command that creates .worktrees/{key}-{slug}, with
                              {key} and {slug} filled in (default: git worktree
                              add -b {key}-{slug} off origin's default branch)
+  PI_TASK_LOG                the run log (default
+                             $XDG_DATA_HOME/pi-task/runs.jsonl, or
+                             ~/.local/share/pi-task/runs.jsonl)
 """
-import argparse, base64, json, os, re, shlex, shutil, subprocess, sys, urllib.request
+import argparse, base64, datetime, glob, json, os, re, shlex, shutil, subprocess, sys, urllib.request
 
 PI_PANE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pi-pane")
 MARK = "[pi-brief v1]"
@@ -185,6 +195,106 @@ def start_ticket(key):
         print(f"warning: could not move {key} to {status}: {e}")
 
 
+def log_path():
+    if os.environ.get("PI_TASK_LOG"):
+        return os.path.expanduser(os.environ["PI_TASK_LOG"])
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(data, "pi-task", "runs.jsonl")
+
+
+def log_event(event, key, **fields):
+    """Append one record to the run log. A failed write warns, never stops the run."""
+    rec = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+           "event": event, "key": key, **fields}
+    path = log_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError as e:
+        print(f"warning: could not write the run log {path}: {e}", file=sys.stderr)
+
+
+def _ts(s):
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
+def pi_stats(wt_dir):
+    """Totals from pi's session files for this worktree (pi names the folder after its cwd)."""
+    folder = os.path.expanduser("~/.pi/agent/sessions/--" + wt_dir.strip("/").replace("/", "-") + "--")
+    files = sorted(glob.glob(os.path.join(folder, "*.jsonl")))  # names start with the start time
+    if not files:
+        return None
+    s = {"session_files": files, "model": None, "thinking": None, "started": None, "last": None,
+         "turns": 0, "tool_calls": {}, "input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0,
+         "total_tokens": 0, "peak_context": 0, "model_seconds": 0.0}
+    for f in files:
+        with open(f) as fh:
+            for line in fh:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d.get("timestamp"), str):
+                    s["started"] = s["started"] or d["timestamp"]
+                    s["last"] = d["timestamp"]
+                t = d.get("type")
+                if t == "model_change":
+                    s["model"] = f"{d.get('provider')}/{d.get('modelId')}"
+                elif t == "thinking_level_change":
+                    s["thinking"] = d.get("thinkingLevel")
+                elif t == "message" and d.get("message", {}).get("role") == "assistant":
+                    m = d["message"]
+                    u = m.get("usage") or {}
+                    s["turns"] += 1
+                    s["input_tokens"] += u.get("input", 0)
+                    s["cache_read_tokens"] += u.get("cacheRead", 0)
+                    s["output_tokens"] += u.get("output", 0)
+                    s["total_tokens"] += u.get("totalTokens", 0)
+                    # the context this turn sent: new input plus the cached prefix
+                    s["peak_context"] = max(s["peak_context"], u.get("input", 0) + u.get("cacheRead", 0))
+                    s["model_seconds"] += (m.get("durationMs") or 0) / 1000
+                    for c in m.get("content", []):
+                        if c.get("type") == "toolCall":
+                            n = c.get("name", "?")
+                            s["tool_calls"][n] = s["tool_calls"].get(n, 0) + 1
+    a, b = _ts(s["started"]), _ts(s["last"])
+    s["wall_seconds"] = round((b - a).total_seconds()) if a and b else None
+    s["model_seconds"] = round(s["model_seconds"])
+    return s
+
+
+def find_worktree(root, key):
+    dirs = [d for d in glob.glob(f"{root}/.worktrees/{key}-*") if os.path.isdir(d)]
+    return max(dirs, key=os.path.getmtime) if dirs else None
+
+
+def log_command(key, event, pairs):
+    fields = {}
+    for p in pairs:
+        k, sep, v = p.partition("=")
+        if not sep or not re.fullmatch(r"[a-z_][a-z0-9_]*", k):
+            die(f"--log takes key=value fields, got {p!r}")
+        fields[k] = int(v) if re.fullmatch(r"-?\d+", v) else v
+    root = repo_root()
+    fields["repo"] = os.path.basename(root)
+    if event == "groom":
+        text, created = find_brief(key)
+        meta, body = parse(text)
+        fields.update(posted=created, groomed=meta["date"], groomed_sha=meta["sha"], slug=meta["slug"],
+                      tools=meta["tools"], thinking=meta["thinking"], files=len(meta["files"]),
+                      brief_chars=len(body))
+    else:
+        wt = find_worktree(root, key)
+        fields["worktree"] = wt
+        fields["pi"] = pi_stats(wt) if wt else None
+    log_event(event, key, **fields)
+    print(f"logged {event} for {key} to {log_path()}")
+
+
 def make_worktree(root, base, key, slug, wt_dir):
     tpl = os.environ.get("PI_WT_NEW")
     if tpl:
@@ -203,10 +313,17 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--no-wait", action="store_true")
     ap.add_argument("--timeout", type=int, default=1800)
-    a = ap.parse_args()
+    ap.add_argument("--log", choices=["groom", "verify"])
+    ap.add_argument("fields", nargs="*", help="key=value fields for --log")
+    a = ap.parse_intermixed_args()  # fields may follow --log
     key = a.key.upper()
     if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", key):
         die(f"not a ticket key: {a.key}")
+    if a.fields and not a.log:
+        die("key=value fields go with --log")
+    if a.log:
+        log_command(key, a.log, a.fields)
+        return
 
     text, created = find_brief(key)
     if a.print_brief:
@@ -241,12 +358,20 @@ def main():
 
     run([PI_PANE, "start", session, "--dir", wt_dir, "--tools", meta["tools"], "--", *pi_extra], check=True)
     run([PI_PANE, "send", session], input=message, check=True)
+    base_sha = run(["git", "-C", root, "rev-parse", "--short", base], capture_output=True).stdout.strip()
+    log_event("start", key, repo=os.path.basename(root), base_sha=base_sha, posted=created,
+              groomed=meta["date"], groomed_sha=meta["sha"], slug=meta["slug"], tools=meta["tools"],
+              thinking=meta["thinking"], files=len(meta["files"]), brief_chars=len(body),
+              stale=changed, forced=bool(changed), session=session, worktree=wt_dir, wait=not a.no_wait)
     print(f"watch: tmux attach -t {session}   (or: pp {session})")
     if a.no_wait:
         return
     w = run([PI_PANE, "wait", session, "--timeout", str(a.timeout)])
     report = run([PI_PANE, "read", session], capture_output=True).stdout
     lines = [l for l in report.splitlines() if re.match(r"(RESULT|CHANGED|CHECK|USER):", l)]
+    log_event("end", key, wait_rc=w.returncode,
+              report={l.split(":", 1)[0].lower(): l.split(":", 1)[1].strip() for l in lines},
+              pi=pi_stats(wt_dir))
     print("\n".join(lines) if lines else "(no RESULT lines: treat as failed; read the pane)")
     if w.returncode:
         print(f"wait ended with {w.returncode} (timeout? pi may be asking something in the pane)")

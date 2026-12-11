@@ -140,6 +140,17 @@ lists them all):
 | `PI_JIRA_START_STATUS` | status to move the ticket to; default `In Progress`, `none` skips it |
 | `PI_JIRA_START_TRANSITION` | transition id, when several lead to that status |
 | `PI_WT_NEW` | command that creates `.worktrees/{key}-{slug}`; default `git worktree add -b {key}-{slug}` off origin's default branch |
+| `PI_TASK_LOG` | the run log; default `$XDG_DATA_HOME/pi-task/runs.jsonl`, or `~/.local/share/pi-task/runs.jsonl` |
+
+### The run log
+
+Each ticket adds JSON lines to the run log, for analytics later: `groom`
+(pi-groom: the brief's size, tools and thinking, the comment and the Claude
+session), `start`, `end` when `pi-task-run` waits, and `verify` (pi-verify:
+outcome, rework rounds, pull request, the Claude session). `end` and `verify`
+also carry pi's stats from its own session files: model, turns, tool calls,
+input, cache-read and output tokens, peak context, model and wall time. The
+Claude session id names that session's transcript, for its own token use.
 
 ## How it knows a turn is done
 

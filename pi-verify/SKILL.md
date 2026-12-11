@@ -37,5 +37,9 @@ S=~/.claude/skills/pi-pane/scripts/pi-pane
    commit prefix, trailers, labels, assignee, draft or not, host CLI). With
    no convention to go on, open a draft whose body starts with the ticket
    link and says what you checked.
-7. **Report:** the pull request as a link, what you checked and saw, and
+7. **Log it**, from the repo, before the worktree is removed (it reads pi's
+   session stats by the worktree's path):
+   `pi-task-run KEY --log verify outcome=<pass|fail|needs-user> rework_rounds=<n> pr=<pull request URL> claude_session=$CLAUDE_CODE_SESSION_ID`.
+   `pass` means a pull request was opened; leave `pr` out when there is none.
+8. **Report:** the pull request as a link, what you checked and saw, and
    whether pi needed rework.
