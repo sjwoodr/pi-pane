@@ -407,14 +407,16 @@ def side_by_side(left, right, width):
 
 
 def stacked(parts, total, width):
-    """One bar split into coloured parts, scaled so `total` fills `width`."""
-    out, used = "", 0
-    for value, rgb in parts:
-        n = round(width * value / total) if total else 0
-        n = min(n, width - used)
-        out += fg(rgb, "█" * n)
-        used += n
-    return out + fg(FAINT, "·" * (width - used))
+    """One bar split into coloured parts, scaled so `total` fills `width`. A non-zero part gets at
+    least one cell (taken from the largest part) so a small one, like pi's, never rounds away."""
+    if not total:
+        return fg(FAINT, "·" * width)
+    span = min(round(width * sum(v for v, _ in parts) / total), width)
+    cells = [max(1, round(width * v / total)) if v else 0 for v, _ in parts]
+    while sum(cells) > span and max(cells) > 1:
+        cells[cells.index(max(cells))] -= 1
+    out = "".join(fg(rgb, "█" * n) for n, (_, rgb) in zip(cells, parts))
+    return out + fg(FAINT, "·" * max(width - sum(cells), 0))
 
 
 def dashboard(rows):
