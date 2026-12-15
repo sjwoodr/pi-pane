@@ -64,5 +64,22 @@ class ClaudeUsage(unittest.TestCase):
         self.assertIsNone(stats.claude_usage(SID, "pi-groom", "AB-1", stats.ts("2026-01-01T00:02:00Z")))
 
 
+class Gaps(unittest.TestCase):
+    def row(self, key, groom, verify, logged_groom=True, logged_verify=True):
+        return {"key": key, "claude_groom": groom, "claude_verify": verify,
+                "logged": {"groom": logged_groom, "verify": logged_verify}}
+
+    def test_not_verified_is_not_a_gap(self):
+        unverified, missing = stats.gaps([self.row("AB-1", {"total": 5}, None, logged_verify=False)])
+        self.assertEqual(unverified, ["AB-1"])
+        self.assertEqual(missing, [])
+
+    def test_a_logged_run_without_numbers_is_named_with_its_phase(self):
+        unverified, missing = stats.gaps([self.row("AB-1", None, {"total": 5}),
+                                          self.row("AB-2", {"total": 5}, None)])
+        self.assertEqual(unverified, [])
+        self.assertEqual(missing, ["AB-1 (groom)", "AB-2 (verify)"])
+
+
 if __name__ == "__main__":
     unittest.main()

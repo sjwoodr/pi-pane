@@ -192,6 +192,7 @@ def join(records):
             "claude_verify": claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"]),
                                           peers(records, "verify", v)) if v else None,
             "review_rounds": len(rounds.get(key, {})), "claude_review": claude_review, "pi_review": pi_review,
+            "logged": {"groom": bool(g), "verify": bool(v)},
         })
     return sorted(out, key=lambda x: x["groomed"] or "")
 
@@ -225,6 +226,15 @@ def mins(s):
 def med(vals):
     vals = [x for x in vals if x is not None]
     return statistics.median(vals) if vals else None
+
+
+def gaps(rows):
+    """(not verified yet, numbers not found): a ticket with no verify record is simply not verified
+    yet; a logged groom or verify whose transcript or invocation cannot be found is a real gap."""
+    unverified = [r["key"] for r in rows if not r["logged"]["verify"]]
+    missing = [f'{r["key"]} ({ph})' for r in rows for ph in ("groom", "verify")
+               if r["logged"][ph] and r[f"claude_{ph}"] is None]
+    return unverified, missing
 
 
 def tot(u):
@@ -270,7 +280,9 @@ def plain(rows):
           f"review {k(med([tot(r['claude_review']) for r in reviewed]))}")
     print("pi models: " + ", ".join(f"{m} ({n})" for m, n in models.items()))
     print(FOOTNOTE)
-    missing = [r["key"] for r in rows if r["claude_groom"] is None or r["claude_verify"] is None]
+    unverified, missing = gaps(rows)
+    if unverified:
+        print("not verified yet: " + ", ".join(unverified))
     if missing:
         print("no Claude numbers for: " + ", ".join(missing))
 
@@ -433,7 +445,9 @@ def dashboard(rows):
     print(" " + fg(DIM, "pi models ") + fg(DIM, " · ").join(
         fg(TEXT, m[:40]) + " " + fg(FUCHSIA, str(n), bold=True) for m, n in models.items()))
     print(" " + fg(DIM, "Claude: input, cache write, cache read and output tokens."))
-    missing = [r["key"] for r in rows if r["claude_groom"] is None or r["claude_verify"] is None]
+    unverified, missing = gaps(rows)
+    if unverified:
+        print(" " + fg(DIM, "not verified yet: " + ", ".join(unverified)))
     if missing:
         print(" " + fg(AMBER, "no Claude numbers for: " + ", ".join(missing)))
 
