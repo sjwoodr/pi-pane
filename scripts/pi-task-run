@@ -23,6 +23,7 @@ the triage, and leaves the ticket's status alone.
   pi-task-run KEY --print-pr     print the pull request the last verify logged
   pi-task-run KEY --force        start even if the brief is stale
   pi-task-run KEY --no-wait      start pi and return
+  pi-task-run KEY --timeout S    wait at most S seconds for pi (default 3600)
   pi-task-run KEY --log EVENT [k=v ...]
                                  append a groom, verify, rework-groom or
                                  rework-verify record to the run log (the
@@ -426,7 +427,7 @@ def main():
     ap.add_argument("--print-pr", action="store_true")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--no-wait", action="store_true")
-    ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--timeout", type=int, default=3600)  # a big brief plus a compaction ran past 30 min
     ap.add_argument("--log", choices=["groom", "verify", "rework-groom", "rework-verify"])
     ap.add_argument("fields", nargs="*", help="key=value fields for --log")
     a = ap.parse_intermixed_args()  # fields may follow --log
