@@ -64,6 +64,39 @@ class ClaudeUsage(unittest.TestCase):
         self.assertIsNone(stats.claude_usage(SID, "pi-groom", "AB-1", stats.ts("2026-01-01T00:02:00Z")))
 
 
+class ReviewRound(unittest.TestCase):
+    """/prr in the /pi-rework session counts toward the round; /pi-rework may name only the PR."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        os.environ["HOME"] = self.home
+        self.dir = os.path.join(self.home, ".claude", "projects", "p")
+        os.makedirs(self.dir)
+        with open(os.path.join(self.dir, f"{SID}.jsonl"), "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in [
+                typed("2026-01-01T00:00:00Z", "<command-name>/prr</command-name> <command-args>77</command-args>"),
+                work("2026-01-01T00:01:00Z", 10),
+                typed("2026-01-01T00:02:00Z", "post them"),  # prr's approval gate: still the review
+                work("2026-01-01T00:03:00Z", 100),
+                typed("2026-01-01T00:10:00Z",
+                      "<command-name>/pi-rework</command-name> <command-args>/tmp/prr-findings-77.md</command-args>"),
+                work("2026-01-01T00:11:00Z", 1000),          # triage, logged at 00:12
+                typed("2026-01-01T00:13:00Z", "next"),
+                work("2026-01-01T00:14:00Z", 9999)])
+        self.g = {"ts": "2026-01-01T00:12:00Z", "claude_session": SID}
+
+    def test_prr_is_counted_up_to_the_rework_call(self):
+        u = stats.prr_usage("AB-1", self.g, "https://forge.example/o/r/pulls/77")
+        self.assertEqual(u["input"], 10 + 100)
+
+    def test_rework_started_with_the_findings_file_is_found_by_pr_number(self):
+        u = stats.claude_usage(SID, "pi-rework", "AB-1", stats.ts(self.g["ts"]), also=("77",))
+        self.assertEqual(u["input"], 1000)
+
+    def test_another_pr_number_is_not_matched(self):
+        self.assertIsNone(stats.prr_usage("AB-1", self.g, "https://forge.example/o/r/pulls/7"))
+
+
 class Gaps(unittest.TestCase):
     def row(self, key, groom, verify, logged_groom=True, logged_verify=True):
         return {"key": key, "claude_groom": groom, "claude_verify": verify,

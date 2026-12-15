@@ -18,8 +18,10 @@ event: the rest of the session was other work. One invocation for several
 tickets is split at each ticket's logged event, so none is counted twice.
 
 Review rounds (a pull request's review fed back through /pi-rework) are their
-own phase: each round's triage (/pi-rework), pi's run and its verify are
-added up per ticket, and never replace the first run's numbers.
+own phase: each round's /prr review (when run in the /pi-rework session, from
+the /prr call to the /pi-rework call), triage (/pi-rework), pi's run and its
+verify are added up per ticket, and never replace the first run's numbers.
+/pi-rework and /pi-verify are matched by the ticket key or the round's PR number.
 """
 import argparse, datetime, glob, json, os, re, shutil, statistics, sys
 
@@ -82,35 +84,8 @@ def invocation(d, skill):
     return None
 
 
-def claude_usage(session, skill, key, event_ts, peers=()):
-    """Tokens Claude spent on one /pi-groom or /pi-verify run, or None when not found.
-
-    peers: (key, ts) of the same event for other tickets, logged from the same session. When one
-    run covers several tickets, each gets the stretch from the previous one's logged event to its
-    own, so a shared run is split, not counted once per ticket."""
-    path = transcript(session) if session else None
-    if not path:
-        return None
-    start = end = None
-    named = set()
-    for d in lines(path):
-        t = ts(d.get("timestamp"))
-        if not t:
-            continue
-        text = invocation(d, skill)
-        if text is not None and key.lower() in text.lower() and (event_ts is None or t <= event_ts):
-            start, end = t, None  # the last invocation before the event
-            named = {k.lower() for k in KEY_RE.findall(text)}
-        elif start and event_ts and t > event_ts and end is None and typed_prompt(d):
-            end = t
-    if not start:
-        return None
-    others = [t for k, t in peers if t and k.lower() in named and k.lower() != key.lower()]
-    earlier = [t for t in others if start <= t < (event_ts or t)]
-    if earlier:
-        start = max(earlier)
-    if event_ts and any(t > event_ts for t in others):
-        end = event_ts
+def usage_between(path, start, end):
+    """Claude's tokens in one transcript (subagents included) from start up to end (None: to its end)."""
     msgs = {}
     files = [path] + glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "*.jsonl"))
     for f in files:
@@ -135,6 +110,75 @@ def claude_usage(session, skill, key, event_ts, peers=()):
     return u
 
 
+def names(text, words):
+    """Whether the invocation text names any of these words (ticket keys, PR numbers) as a whole word."""
+    return any(re.search(rf"(?<![A-Za-z0-9]){re.escape(str(w))}(?![A-Za-z0-9])", text, re.I) for w in words if w)
+
+
+def invocation_start(session, skill, words, before):
+    """When the last /<skill> run naming any of `words` (a ticket key, a PR number) started, before `before`."""
+    path = transcript(session) if session else None
+    if not path or not before:
+        return None, None
+    found = None
+    for d in lines(path):
+        t = ts(d.get("timestamp"))
+        if t and t <= before:
+            text = invocation(d, skill)
+            if text is not None and names(text, words):
+                found = t
+    return path, found
+
+
+def prr_usage(key, g, pr):
+    """A /prr review of the round's pull request, in the session that ran /pi-rework, counted from the
+    /prr call to the /pi-rework call. A /prr in another session or a fan-out pane is not seen."""
+    num = pr_number(pr)
+    if not g or not num:
+        return None
+    path, rework_at = invocation_start(g.get("claude_session"), "pi-rework", (key, num), ts(g["ts"]))
+    _, prr_at = invocation_start(g.get("claude_session"), "prr", (num,), rework_at)
+    return usage_between(path, prr_at, rework_at) if prr_at else None
+
+
+def pr_number(pr):
+    m = re.search(r"(\d+)/*$", str(pr or ""))
+    return m.group(1) if m else None
+
+
+def claude_usage(session, skill, key, event_ts, peers=(), also=()):
+    """Tokens Claude spent on one /pi-groom or /pi-verify run, or None when not found.
+
+    peers: (key, ts) of the same event for other tickets, logged from the same session. When one
+    run covers several tickets, each gets the stretch from the previous one's logged event to its
+    own, so a shared run is split, not counted once per ticket."""
+    path = transcript(session) if session else None
+    if not path:
+        return None
+    start = end = None
+    named = set()
+    for d in lines(path):
+        t = ts(d.get("timestamp"))
+        if not t:
+            continue
+        text = invocation(d, skill)
+        if text is not None and (key.lower() in text.lower() or names(text, also)) and \
+                (event_ts is None or t <= event_ts):
+            start, end = t, None  # the last invocation before the event
+            named = {k.lower() for k in KEY_RE.findall(text)}
+        elif start and event_ts and t > event_ts and end is None and typed_prompt(d):
+            end = t
+    if not start:
+        return None
+    others = [t for k, t in peers if t and k.lower() in named and k.lower() != key.lower()]
+    earlier = [t for t in others if start <= t < (event_ts or t)]
+    if earlier:
+        start = max(earlier)
+    if event_ts and any(t > event_ts for t in others):
+        end = event_ts
+    return usage_between(path, start, end)
+
+
 REWORK = ("rework-groom", "rework-start", "rework-end", "rework-verify")
 USAGE = ("calls", "input", "cache_write", "cache_read", "output", "total")
 
@@ -149,8 +193,11 @@ def review(key, rounds):
     claude, pi = [], {"turns": 0, "total_tokens": 0, "wall_seconds": 0, "tool_calls": {}}
     for ev in rounds.values():
         g, v = ev.get("rework-groom"), ev.get("rework-verify")
-        claude.append(claude_usage(g.get("claude_session"), "pi-rework", key, ts(g["ts"])) if g else None)
-        claude.append(claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"])) if v else None)
+        pr = ((ev.get("rework-start") or {}).get("pr") or (g or {}).get("pr") or (v or {}).get("pr"))
+        claude.append(prr_usage(key, g, pr))
+        also = (pr_number(pr),)  # /pi-rework may be started with the PR or prr's findings file
+        claude.append(claude_usage(g.get("claude_session"), "pi-rework", key, ts(g["ts"]), also=also) if g else None)
+        claude.append(claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"]), also=also) if v else None)
         p = (v or {}).get("pi") or (ev.get("rework-end") or {}).get("pi") or {}
         for f in ("turns", "total_tokens", "wall_seconds"):
             pi[f] += p.get(f) or 0
