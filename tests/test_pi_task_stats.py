@@ -1,0 +1,68 @@
+# pi-task-stats tests — Author: Steve Woodruff (@sjwoodr)
+# Licensed under the MIT License. See the LICENSE file in the repository root.
+"""Run: python3 tests/test_pi_task_stats.py (from the repo root)."""
+import importlib.machinery, importlib.util, json, os, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+loader = importlib.machinery.SourceFileLoader("stats", os.path.join(HERE, "..", "scripts", "pi-task-stats"))
+spec = importlib.util.spec_from_loader("stats", loader)
+stats = importlib.util.module_from_spec(spec)
+loader.exec_module(stats)
+
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+def typed(t, text):
+    return {"type": "user", "timestamp": t, "message": {"role": "user", "content": text}}
+
+
+def skill_call(t, skill, args):
+    return {"type": "assistant", "timestamp": t, "message": {"id": f"m-{t}", "content": [
+        {"type": "tool_use", "name": "Skill", "input": {"skill": skill, "args": args}}],
+        "usage": {"input_tokens": 1, "output_tokens": 1}}}
+
+
+def work(t, n):
+    return {"type": "assistant", "timestamp": t, "message": {"id": f"m-{t}", "content": [
+        {"type": "text", "text": "..."}], "usage": {"input_tokens": n, "output_tokens": 0}}}
+
+
+class ClaudeUsage(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        os.environ["HOME"] = self.home
+        self.dir = os.path.join(self.home, ".claude", "projects", "p")
+        os.makedirs(self.dir)
+
+    def write(self, rows):
+        with open(os.path.join(self.dir, f"{SID}.jsonl"), "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+
+    def test_typed_command_still_counts(self):
+        self.write([typed("2026-01-01T00:00:00Z", "<command-name>/pi-groom</command-name> AB-1"),
+                    work("2026-01-01T00:01:00Z", 10), typed("2026-01-01T00:05:00Z", "next")])
+        u = stats.claude_usage(SID, "pi-groom", "AB-1", stats.ts("2026-01-01T00:02:00Z"))
+        self.assertEqual(u["input"], 10)
+
+    def test_skill_call_for_two_tickets_is_split_at_the_first_logged_event(self):
+        self.write([typed("2026-01-01T00:00:00Z", "groom both of those"),
+                    skill_call("2026-01-01T00:00:01Z", "pi-groom", "AB-1 AB-2"),
+                    work("2026-01-01T00:01:00Z", 10),   # AB-1's groom, logged at 00:02
+                    work("2026-01-01T00:03:00Z", 100),  # AB-2's groom, logged at 00:04
+                    work("2026-01-01T00:04:30Z", 1000),  # AB-2's follow-ups
+                    typed("2026-01-01T00:05:00Z", "next"),
+                    work("2026-01-01T00:06:00Z", 9999)])
+        a, b = stats.ts("2026-01-01T00:02:00Z"), stats.ts("2026-01-01T00:04:00Z")
+        first = stats.claude_usage(SID, "pi-groom", "AB-1", a, [("AB-2", b)])
+        second = stats.claude_usage(SID, "pi-groom", "AB-2", b, [("AB-1", a)])
+        self.assertEqual(first["input"], 1 + 10)
+        self.assertEqual(second["input"], 100 + 1000)
+
+    def test_unrelated_skill_and_key_are_ignored(self):
+        self.write([skill_call("2026-01-01T00:00:00Z", "pi-verify", "AB-1"),
+                    skill_call("2026-01-01T00:00:01Z", "pi-groom", "AB-9")])
+        self.assertIsNone(stats.claude_usage(SID, "pi-groom", "AB-1", stats.ts("2026-01-01T00:02:00Z")))
+
+
+if __name__ == "__main__":
+    unittest.main()

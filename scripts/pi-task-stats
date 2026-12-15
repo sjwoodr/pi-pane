@@ -12,8 +12,10 @@ Reads the run log (PI_TASK_LOG, default $XDG_DATA_HOME/pi-task/runs.jsonl or
 ~/.local/share/pi-task/runs.jsonl). pi's numbers come from the log. Claude's
 come from the transcripts of the sessions the groom and verify records name
 (~/.claude*/projects/*/<session>.jsonl, subagents included), counted only from
-the /pi-groom or /pi-verify invocation for that ticket to the first prompt
-typed after the logged event: the rest of the session was other work.
+the /pi-groom or /pi-verify invocation for that ticket (typed, or a Skill call
+Claude made when asked in words) to the first prompt typed after the logged
+event: the rest of the session was other work. One invocation for several
+tickets is split at each ticket's logged event, so none is counted twice.
 
 Review rounds (a pull request's review fed back through /pi-rework) are their
 own phase: each round's triage (/pi-rework), pi's run and its verify are
@@ -60,25 +62,55 @@ def typed_prompt(d):
     return isinstance(c, str)
 
 
-def claude_usage(session, skill, key, event_ts):
-    """Tokens Claude spent on one /pi-groom or /pi-verify run, or None when not found."""
+KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*-\d+")
+
+
+def invocation(d, skill):
+    """The text naming the tickets of a /<skill> run started in this transcript line, or None:
+    a typed /<skill> command, or a Skill tool call Claude made for it (the person asked in words)."""
+    m = d.get("message") or {}
+    c = m.get("content")
+    if typed_prompt(d):
+        text = c if isinstance(c, str) else " ".join(p.get("text", "") for p in c)
+        return text if f"<command-name>/{skill}</command-name>" in text else None
+    if d.get("type") == "assistant" and isinstance(c, list):
+        for p in c:
+            i = p.get("input") or {}
+            if p.get("type") == "tool_use" and p.get("name") == "Skill" and \
+                    str(i.get("skill", "")).split(":")[-1] == skill:
+                return str(i.get("args", ""))
+    return None
+
+
+def claude_usage(session, skill, key, event_ts, peers=()):
+    """Tokens Claude spent on one /pi-groom or /pi-verify run, or None when not found.
+
+    peers: (key, ts) of the same event for other tickets, logged from the same session. When one
+    run covers several tickets, each gets the stretch from the previous one's logged event to its
+    own, so a shared run is split, not counted once per ticket."""
     path = transcript(session) if session else None
     if not path:
         return None
     start = end = None
+    named = set()
     for d in lines(path):
         t = ts(d.get("timestamp"))
-        if not t or not typed_prompt(d):
+        if not t:
             continue
-        c = d["message"]["content"]
-        text = c if isinstance(c, str) else " ".join(p.get("text", "") for p in c)
-        if f"<command-name>/{skill}</command-name>" in text and key.lower() in text.lower() and \
-                (event_ts is None or t <= event_ts):
+        text = invocation(d, skill)
+        if text is not None and key.lower() in text.lower() and (event_ts is None or t <= event_ts):
             start, end = t, None  # the last invocation before the event
-        elif start and event_ts and t > event_ts and end is None:
+            named = {k.lower() for k in KEY_RE.findall(text)}
+        elif start and event_ts and t > event_ts and end is None and typed_prompt(d):
             end = t
     if not start:
         return None
+    others = [t for k, t in peers if t and k.lower() in named and k.lower() != key.lower()]
+    earlier = [t for t in others if start <= t < (event_ts or t)]
+    if earlier:
+        start = max(earlier)
+    if event_ts and any(t > event_ts for t in others):
+        end = event_ts
     msgs = {}
     files = [path] + glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "*.jsonl"))
     for f in files:
@@ -127,6 +159,13 @@ def review(key, rounds):
     return add_usage(claude), pi
 
 
+def peers(records, event, rec):
+    """(key, ts) of the same event for the other tickets, logged from the same Claude session."""
+    return [(r["key"], ts(r["ts"])) for r in records
+            if r["event"] == event and r["key"] != rec["key"]
+            and r.get("claude_session") and r.get("claude_session") == rec.get("claude_session")]
+
+
 def join(records):
     """One entry per ticket: its latest record of each event (a re-run replaces the earlier one),
     plus its review rounds, each round's latest record of each rework event."""
@@ -148,8 +187,10 @@ def join(records):
             "outcome": (v or {}).get("outcome") or ((e or {}).get("report") or {}).get("result"),
             "rework_rounds": (v or {}).get("rework_rounds"), "pr": (v or {}).get("pr"),
             "pi": pi, "brief_chars": (g or {}).get("brief_chars"),
-            "claude_groom": claude_usage(g.get("claude_session"), "pi-groom", key, ts(g["ts"])) if g else None,
-            "claude_verify": claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"])) if v else None,
+            "claude_groom": claude_usage(g.get("claude_session"), "pi-groom", key, ts(g["ts"]),
+                                         peers(records, "groom", g)) if g else None,
+            "claude_verify": claude_usage(v.get("claude_session"), "pi-verify", key, ts(v["ts"]),
+                                          peers(records, "verify", v)) if v else None,
             "review_rounds": len(rounds.get(key, {})), "claude_review": claude_review, "pi_review": pi_review,
         })
     return sorted(out, key=lambda x: x["groomed"] or "")
