@@ -47,6 +47,9 @@ Environment:
   PI_WT_NEW                  command that creates .worktrees/{key}-{slug}, with
                              {key} and {slug} filled in (default: git worktree
                              add -b {key}-{slug} off origin's default branch)
+  PI_WT_SETUP                command run in the worktree, with network, before pi
+                             starts (pi has none), e.g. a package install; a
+                             failure stops the run before pi starts
   PI_TASK_LOG                the run log (default
                              $XDG_DATA_HOME/pi-task/runs.jsonl, or
                              ~/.local/share/pi-task/runs.jsonl)
@@ -401,6 +404,19 @@ def make_worktree(root, base, key, slug, wt_dir):
         die(f"PI_WT_NEW did not create {wt_dir}")
 
 
+def setup_worktree(wt_dir):
+    """Run PI_WT_SETUP in the worktree before pi starts: pi has no network, so anything it needs
+    downloaded (packages missing from a shared store, say) must be there first. True when it ran."""
+    cmd = os.environ.get("PI_WT_SETUP")
+    if not cmd:
+        return False
+    print(f"setup: {cmd}")
+    r = run(["bash", "-c", cmd], cwd=wt_dir)
+    if r.returncode:
+        die(f"PI_WT_SETUP failed in {wt_dir} (exit {r.returncode}); fix it, then run pi-task-run again")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("key")
@@ -474,6 +490,7 @@ def main():
         if not os.path.isdir(wt_dir):
             make_worktree(root, base, key, meta["slug"], wt_dir)
 
+    setup = setup_worktree(wt_dir)
     started = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)  # the log's precision
     run([PI_PANE, "start", session, "--dir", wt_dir, "--tools", meta["tools"], "--", *pi_extra], check=True)
     run([PI_PANE, "send", session], input=message, check=True)
@@ -483,7 +500,7 @@ def main():
               posted=created, groomed=meta["date"], groomed_sha=meta["sha"], slug=meta["slug"],
               tools=meta["tools"], thinking=meta["thinking"], files=len(meta["files"]), brief_chars=len(body),
               stale=changed, forced=bool(changed), session=session, worktree=wt_dir, wait=not a.no_wait,
-              **extra)
+              setup=setup, **extra)
     print(f"watch: tmux attach -t {session}   (or: pp {session})")
     if a.no_wait:
         return

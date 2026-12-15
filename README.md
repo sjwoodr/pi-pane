@@ -166,6 +166,7 @@ lists them all):
 | `PI_JIRA_START_STATUS` | status to move the ticket to; default `In Progress`, `none` skips it |
 | `PI_JIRA_START_TRANSITION` | transition id, when several lead to that status |
 | `PI_WT_NEW` | command that creates `.worktrees/{key}-{slug}`; default `git worktree add -b {key}-{slug}` off origin's default branch |
+| `PI_WT_SETUP` | command run in the worktree, with network, before pi starts (pi has none), e.g. a package install; a failure stops the run before pi starts |
 | `PI_TASK_LOG` | the run log; default `$XDG_DATA_HOME/pi-task/runs.jsonl`, or `~/.local/share/pi-task/runs.jsonl` |
 
 ### The run log
