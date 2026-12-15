@@ -78,6 +78,23 @@ Names and models come from pi's session files. A pi that hasn't been sent a
 message yet has no file, so its name comes from its pi-pane tmux session
 (which has pi's name) or the `-n` it was started with.
 
+## pp-watch: follow a pi without attaching
+
+```bash
+pp-watch review         # last 10 steps, then each new one as pi writes it; ctrl-c stops
+pp-watch 2 -n 0         # by number from `pp ls`, new steps only
+pp-watch -v             # the only pi running, nothing shortened
+```
+
+Like `tail -f` on the conversation: user messages, pi's answers, its thinking
+(shortened), tool calls (`$ command` for bash) and their output (the first few
+lines; `-v` for all). It reads pi's session file, not the pane, so it never
+touches the tmux session, a resize can't garble it, and it works for a pi
+outside tmux too. pi writes a step once it's complete, so a long answer appears
+all at once. It waits for the file if pi hasn't been sent a message yet, and
+stops when pi exits. After `/new` or `/resume` in pi, run it again. To link it:
+`ln -s ~/.claude/skills/pi-pane/scripts/pp-watch ~/bin/pp-watch`.
+
 ## pi-task: hand pi a task
 
 The repo has a second skill, `pi-task`, for handing pi one unit of work and

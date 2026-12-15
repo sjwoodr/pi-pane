@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""pp-watch: follow a running pi's conversation, like tail -f.
+
+  pp-watch [name|N]  print the last few steps of a pi's conversation, then
+                     each new one as pi writes it (user, pi, tool calls and
+                     their output), until pi exits or you press ctrl-c.
+                     With no name and only one pi running, it watches that one.
+  -n N               steps to show before following (default 10; 0 for new only)
+  -v                 don't shorten tool output, thinking or long messages
+  -h | --help        this text
+
+The name is what `pp ls` shows: a pi name, tmux session or pane, or number.
+It reads pi's session file, not the screen, so it works for a pi outside tmux
+too, never touches the pane, and a resize can't garble it. pi writes a step
+when it is complete, so a long answer appears all at once. A pi that hasn't
+been sent a message yet has no file: pp-watch waits for it. It stays on the
+file it started with: after /new or /resume in pi, run it again.
+
+NO_COLOR=1 (or piping the output) turns color off.
+
+pp-watch is part of the pi-pane skill. Author: Steve Woodruff (@sjwoodr). MIT License.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import time
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_loader = importlib.machinery.SourceFileLoader("pp", os.path.join(HERE, "pp"))
+pp = importlib.util.module_from_spec(importlib.util.spec_from_loader("pp", _loader))
+_loader.exec_module(pp)
+
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def c(code, s):
+    return f"\033[{code}m{s}\033[0m" if COLOR and s else s
+
+
+DIM, RED, BOLD_CYAN, BOLD_GREEN, YELLOW = "2", "31", "1;36", "1;32", "33"
+
+
+def clock(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%H:%M:%S")
+    except (AttributeError, ValueError):
+        return ""
+
+
+def clip(text, n, verbose, indent=""):
+    lines = text.rstrip().splitlines()
+    more = "" if verbose or len(lines) <= n else f"\n{indent}... ({len(lines) - n} more lines)"
+    return "\n".join(indent + l for l in (lines if verbose else lines[:n])) + more
+
+
+def text_of(content, kinds=("text",)):
+    if isinstance(content, str):
+        return content
+    return "\n".join(p.get("text", "") for p in content or []
+                     if isinstance(p, dict) and p.get("type") in kinds)
+
+
+def tool_call(p, verbose):
+    name, args = p.get("name", "?"), p.get("arguments") or {}
+    if name == "bash" and "command" in args:
+        return c(YELLOW, clip("$ " + args["command"], 5, verbose))
+    if name in ("read", "write", "edit", "ls", "find") and "path" in args:
+        return c(YELLOW, f"[{name} {args['path']}]")
+    raw = json.dumps(args, ensure_ascii=False)
+    return c(YELLOW, f"[{name} {raw if verbose else raw[:200]}]")
+
+
+def render(e, verbose):
+    """One session-file entry as printable text, or None to skip it."""
+    t, at = e.get("type"), c(DIM, clock(e.get("timestamp", "")))
+    if t == "model_change":
+        return c(DIM, f"-- {clock(e.get('timestamp', ''))} model {e.get('provider')}/{e.get('modelId')}")
+    if t == "thinking_level_change":
+        return c(DIM, f"-- {clock(e.get('timestamp', ''))} thinking {e.get('thinkingLevel')}")
+    if t == "compaction":
+        return c(DIM, f"-- {clock(e.get('timestamp', ''))} context compacted "
+                      f"({e.get('tokensBefore', '?')} tokens before)")
+    if t == "custom_message" and e.get("display"):
+        return c(DIM, f"-- {clock(e.get('timestamp', ''))} [{e.get('customType')}] "
+                      + clip(text_of(e.get("content")), 3, verbose))
+    if t != "message":
+        return None
+    m = e.get("message") or {}
+    role, parts = m.get("role"), m.get("content") if isinstance(m.get("content"), list) else []
+    if role == "user":
+        return f"{c(BOLD_CYAN, '## user')} {at}\n" + clip(text_of(m.get("content")), 20, verbose)
+    if role == "assistant":
+        out = []
+        for p in parts:
+            kind = p.get("type")
+            if kind == "thinking" and p.get("thinking", "").strip():
+                out.append(c(DIM, clip(p["thinking"], 3, verbose, "  ")))
+            elif kind == "text" and p.get("text", "").strip():
+                out.append(p["text"].strip())
+            elif kind == "toolCall":
+                out.append(tool_call(p, verbose))
+        stop = m.get("stopReason")
+        if stop in ("error", "aborted", "length"):
+            out.append(c(RED, f"! {stop}" + (f": {m['errorMessage']}" if m.get("errorMessage") else "")))
+        return f"{c(BOLD_GREEN, '## pi')} {at}\n" + "\n".join(out) if out else None
+    if role == "toolResult":
+        body = clip(text_of(m.get("content")), 6, verbose, "  ")
+        return c(RED if m.get("isError") else DIM, body or "  (no output)")
+    if role == "bashExecution":
+        # A `!command` typed in the pane: pi records the command and its output.
+        return (f"{c(BOLD_CYAN, '## bash')} {at}\n$ {m.get('command', '')}\n"
+                + c(DIM, clip(m.get("output") or "", 6, verbose, "  ")))
+    return None
+
+
+def parse_render(line, verbose):
+    try:
+        return render(json.loads(line), verbose)
+    except ValueError:
+        return None
+
+
+def locate(pid):
+    """(proc, session file) for the pi with this pid, from a fresh look."""
+    for p in pp.collect():
+        if p["pid"] == pid:
+            return p, p.get("file")
+    return None, None
+
+
+def follow(p, backlog, verbose):
+    label = p["name"] or f"pid {p['pid']}"
+    path = p.get("file")
+    if not path:
+        print(c(DIM, f"-- {label} has no session file yet (pi writes it at the first message); waiting"),
+              flush=True)
+        while not path:
+            time.sleep(1)
+            alive, path = locate(p["pid"])
+            if not alive:
+                print(c(DIM, f"-- {label} exited"))
+                return 0
+        backlog = 10**9  # everything in a new file is new
+    print(c(DIM, f"-- watching {label} ({pp.short(str(path))}); ctrl-c to stop"), flush=True)
+    with open(path) as f:
+        # One handle for the backlog and the follow, so nothing written between them is lost.
+        shown = []
+        while (line := f.readline()).endswith("\n"):
+            s = parse_render(line, verbose)
+            if s:
+                shown.append(s)
+        pending = line  # a last line pi is still writing
+        for s in shown[max(len(shown) - backlog, 0):]:
+            print(s + "\n", flush=True)
+        idle = 0.0
+        while True:
+            chunk = f.readline()
+            if chunk:
+                pending += chunk
+                if pending.endswith("\n"):  # pi may be mid-write: wait for the whole line
+                    s = parse_render(pending, verbose)
+                    if s:
+                        print(s + "\n", flush=True)
+                    pending, idle = "", 0.0
+                continue
+            time.sleep(0.3)
+            idle += 0.3
+            if idle >= 3:
+                idle = 0.0
+                if not pp.alive(p["pid"]):
+                    print(c(DIM, f"-- {label} exited"))
+                    return 0
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    backlog, verbose, keys = 10, False, []
+    it = iter(argv)
+    for a in it:
+        if a == "-v":
+            verbose = True
+        elif a == "-n":
+            try:
+                backlog = int(next(it))
+            except (StopIteration, ValueError):
+                print("pp-watch: -n takes a number", file=sys.stderr)
+                return 2
+        else:
+            keys.append(a)
+    if len(keys) > 1:
+        print("usage: pp-watch [name|N] [-n N] [-v]", file=sys.stderr)
+        return 2
+    procs = pp.collect()
+    if not procs:
+        print("no pi running")
+        return 1
+    if keys:
+        p = pp.find(procs, keys[0])
+        if not p:
+            print(f"pp-watch: no running pi called {keys[0]!r}; `pp ls` lists them", file=sys.stderr)
+            return 1
+    elif len(procs) == 1:
+        p = procs[0]
+    else:
+        print("\n".join(pp.table(pp.rows(procs))))
+        print("pp-watch: more than one pi running; name one (or its #)", file=sys.stderr)
+        return 2
+    try:
+        return follow(p, max(backlog, 0), verbose)
+    except KeyboardInterrupt:
+        return 0
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
